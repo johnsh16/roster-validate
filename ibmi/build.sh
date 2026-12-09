@@ -69,7 +69,7 @@ system "CRTPGM PGM($LIB/RSTVALID) MODULE($LIB/RVENTRY $CORE) ENTMOD($LIB/RVENTRY
 # ends, so it must be made in the caller's. The program frees everything
 # it allocates, and resets its static storage on every call.
 echo "CRTPGM $LIB/RSTVALCLOB"
-system "CRTPGM PGM($LIB/RSTVALCLOB) MODULE($LIB/RVCLOB $CORE) ENTMOD($LIB/RVCLOB) ACTGRP(*CALLER) TEXT('Roster CSV validation, CLOB in and out (SQL external procedure)') REPLACE(*YES)"
+system "CRTPGM PGM($LIB/RSTVALCLOB) MODULE($LIB/RVCLOB $CORE) ENTMOD($LIB/RVCLOB) ACTGRP(*CALLER) TEXT('Roster CSV validation, CLOB in and out (SQL proc)') REPLACE(*YES)"
 echo "CRTPGM $LIB/RSTVALCLI"
 system "CRTPGM PGM($LIB/RSTVALCLI) MODULE($LIB/RVCLI $CORE) ENTMOD($LIB/RVCLI) ACTGRP(*NEW) TEXT('Roster CSV validation (command line)') REPLACE(*YES)"
 
