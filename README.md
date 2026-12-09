@@ -99,7 +99,12 @@ in SQL.
 make test        # build, unit tests, end-to-end tests, regex vs JavaScript, portability check
 make test-asan   # the same under AddressSanitizer and UBSan
 python3 tests/fuzz.py build/asan/roster-validate 2000
+make bench       # throughput on generated rosters
+python3 tools/compare_builds.py OLD_BINARY build/roster-validate   # outputs must not change
 ```
+
+See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for where the time goes and how
+it was reduced.
 
 The program builds with any C compiler (C89 plus `long long`). The
 command-line front end (`build/roster-validate -c CONFIG -e ERRORS [-o OUT]

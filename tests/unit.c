@@ -348,6 +348,64 @@ static void test_decode(void)
     free(out);
 }
 
+/* A compiled regex and transform keep working memory between calls: results
+ * must not depend on earlier calls (longer or shorter fields, other
+ * values), and patterns that need the memoised search must still work. */
+static void test_reuse(void)
+{
+    char err[300];
+    size_t ms = 0, me = 0, i;
+    char big[3000];
+    rv_re *re = rv_re_compile_literal("^$|^\\d{2}$", strlen("^$|^\\d{2}$"), err, sizeof err);
+    rv_re *lk = rv_re_compile_literal("^(?!000)\\d{3}-(?=\\d)\\d{2}$", strlen("^(?!000)\\d{3}-(?=\\d)\\d{2}$"), err, sizeof err);
+    rv_re *loop = rv_re_compile_literal("(?:a|)*c", strlen("(?:a|)*c"), err, sizeof err);
+    rv_re *nest = rv_re_compile_literal("(a*)*b", strlen("(a*)*b"), err, sizeof err);
+    rv_json *j;
+    rv_xf *x;
+    rv_buf b;
+
+    CHECK(re && lk && loop && nest, "compile: %s", err);
+    memset(big, '7', sizeof big);
+    for (i = 0; i < 3; i++) {
+        CHECK(rv_re_search(re, "", 0, 0, &ms, &me) == 1, "empty matches ^$");
+        CHECK(rv_re_search(re, "42", 2, 0, &ms, &me) == 1 && ms == 0 && me == 2, "two digits");
+        CHECK(rv_re_search(re, "a42", 3, 0, &ms, &me) == 0, "anchored alternation is not tried later");
+        CHECK(rv_re_search(re, big, sizeof big, 0, &ms, &me) == 0, "long field");
+        CHECK(rv_re_search(re, "42", 2, 1, &ms, &me) == 0, "anchored, start > 0");
+        CHECK(rv_re_search(lk, "123-45", 6, 0, &ms, &me) == 1, "lookaheads");
+        CHECK(rv_re_search(lk, "000-45", 6, 0, &ms, &me) == 0, "negative lookahead");
+        CHECK(rv_re_search(lk, big, 40, 0, &ms, &me) == 0, "lookaheads, longer field");
+        CHECK(rv_re_search(loop, "aaaa", 4, 0, &ms, &me) == 0, "empty loop, no match");
+        CHECK(rv_re_search(loop, "aac", 3, 0, &ms, &me) == 1 && ms == 0 && me == 3, "empty loop, match");
+        CHECK(rv_re_search(nest, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 40, 0, &ms, &me) == 0,
+              "nested repeat, no match (memoised fallback)");
+        CHECK(rv_re_search(nest, "xaab", 4, 0, &ms, &me) == 1 && ms == 1 && me == 4, "nested repeat, match");
+    }
+    rv_re_free(re);
+    rv_re_free(lk);
+    rv_re_free(loop);
+    rv_re_free(nest);
+
+    j = rv_json_parse("[\"trim\", \"zip\"]", 15, err, sizeof err);
+    x = j ? rv_xf_compile(j, err, sizeof err) : NULL;
+    rv_json_free(j);
+    CHECK(x != NULL, "zip transform: %s", err);
+    if (x) {
+        static const char *in[] = {" 2134 ", "97201-1234", "12", "021341234", "abc", "2134"};
+        static const char *want[] = {"02134", "97201-1234", NULL, "02134-1234", NULL, "02134"};
+        rv_buf_init(&b);
+        for (i = 0; i < 6; i++) {
+            int ok = rv_xf_apply(x, in[i], strlen(in[i]), &b, 2026);
+            if (want[i])
+                CHECK(ok && b.len == strlen(want[i]) && !memcmp(b.p, want[i], b.len), "zip %s", in[i]);
+            else
+                CHECK(!ok && b.len == 0, "zip %s fails", in[i]);
+        }
+        rv_buf_free(&b);
+        rv_xf_free(x);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "re")) {
@@ -358,6 +416,7 @@ int main(int argc, char **argv)
     test_transforms();
     test_config();
     test_decode();
+    test_reuse();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

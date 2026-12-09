@@ -37,6 +37,8 @@ typedef struct {
 struct rv_xf {
     step *steps;
     size_t n;
+    rv_buf *work; /* 3 buffers reused by every call: two for the steps, one
+                     for phone and zip. A transform belongs to one run. */
 };
 
 static void set_err(char *err, size_t errsz, const char *a, const char *b)
@@ -274,6 +276,11 @@ void rv_xf_free(rv_xf *xf)
     for (i = 0; i < xf->n; i++)
         free_step(&xf->steps[i]);
     free(xf->steps);
+    if (xf->work) {
+        for (i = 0; i < 3; i++)
+            rv_buf_free(&xf->work[i]);
+        free(xf->work);
+    }
     free(xf);
 }
 
@@ -287,6 +294,9 @@ rv_xf *rv_xf_compile(const rv_json *spec, char *err, size_t errsz)
         return NULL;
     }
     xf->steps = (step *)rv_calloc(n, sizeof *xf->steps);
+    xf->work = (rv_buf *)rv_calloc(3, sizeof *xf->work);
+    for (i = 0; i < 3; i++)
+        rv_buf_init(&xf->work[i]);
     for (i = 0; i < n; i++) {
         if (compile_step(spec->type == RV_J_ARR ? spec->items[i] : spec, &xf->steps[i], err, errsz) != 0) {
             xf->n = i + 1;
@@ -347,7 +357,7 @@ static void digits_of(const char *s, size_t n, rv_buf *out)
     size_t i;
     for (i = 0; i < n; i++)
         if (RV_ISDIGIT((unsigned char)s[i]))
-            rv_buf_putc(out, s[i]);
+            RV_BUF_PUTC(out, s[i]);
 }
 
 /* ------------------------------------------------------------ dates */
@@ -522,18 +532,17 @@ static void format_date(rv_buf *out, const char *f, size_t n, int y, int m, int 
             put_num(out, d, 1);
             i++;
         } else {
-            rv_buf_putc(out, f[i++]);
+            RV_BUF_PUTC(out, f[i++]);
         }
     }
 }
 
 /* ------------------------------------------------------------ apply */
 
-static int apply_step(const step *st, const char *s, size_t n, rv_buf *out, int year)
+static int apply_step(const step *st, const char *s, size_t n, rv_buf *out, rv_buf *tmp, int year)
 {
     size_t i, k, a, b;
     unsigned long cp;
-    rv_buf tmp;
 
     switch (st->kind) {
     case T_TRIM:
@@ -561,7 +570,7 @@ static int apply_step(const step *st, const char *s, size_t n, rv_buf *out, int 
         for (i = 0; i < n; i += k) {
             k = rv_utf8_decode((const unsigned char *)s + i, n - i, &cp);
             if (k == 1 && cp >= 0x80)
-                rv_buf_putc(out, s[i]); /* not valid UTF-8: keep the byte */
+                RV_BUF_PUTC(out, s[i]); /* not valid UTF-8: keep the byte */
             else
                 rv_buf_put_cp(out, case_cp(cp, st->kind == T_UPPER));
         }
@@ -681,62 +690,53 @@ static int apply_step(const step *st, const char *s, size_t n, rv_buf *out, int 
     case T_PHONE:
         if (!n)
             return 1;
-        rv_buf_init(&tmp);
+        tmp->len = 0;
         /* stop at an extension marker: "555-123-4567 x12" */
         for (i = 0; i < n; i++)
             if (s[i] == 'x' || s[i] == 'X' || s[i] == '#')
                 break;
-        digits_of(s, i, &tmp);
-        if (tmp.len == 11 && tmp.p[0] == '1') {
-            memmove(tmp.p, tmp.p + 1, 10);
-            tmp.len = 10;
+        digits_of(s, i, tmp);
+        if (tmp->len == 11 && tmp->p[0] == '1') {
+            memmove(tmp->p, tmp->p + 1, 10);
+            tmp->len = 10;
         }
-        if (tmp.len != 10) {
-            rv_buf_free(&tmp);
+        if (tmp->len != 10)
             return 0;
-        }
         if (st->s1) {
             for (i = 0, k = 0; i < st->s1len; i++)
-                rv_buf_putc(out, st->s1[i] == '#' ? tmp.p[k++] : st->s1[i]);
+                RV_BUF_PUTC(out, st->s1[i] == '#' ? tmp->p[k++] : st->s1[i]);
         } else {
-            rv_buf_put(out, tmp.p, 10);
+            rv_buf_put(out, tmp->p, 10);
         }
-        rv_buf_free(&tmp);
         return 1;
     case T_ZIP:
         if (!n)
             return 1;
-        rv_buf_init(&tmp);
+        tmp->len = 0;
         for (i = 0; i < n; i++) {
             unsigned char c = (unsigned char)s[i];
-            if (!RV_ISDIGIT(c) && c != '-' && c != ' ') {
-                rv_buf_free(&tmp);
+            if (!RV_ISDIGIT(c) && c != '-' && c != ' ')
                 return 0;
-            }
         }
-        digits_of(s, n, &tmp);
-        if (tmp.len == 3 || tmp.len == 4 || tmp.len == 8) {
+        digits_of(s, n, tmp);
+        if (tmp->len == 3 || tmp->len == 4 || tmp->len == 8) {
             /* leading zeros lost in a spreadsheet: 2134 -> 02134 */
-            size_t want = tmp.len == 8 ? 9 : 5;
-            rv_buf b2;
-            rv_buf_init(&b2);
-            for (i = tmp.len; i < want; i++)
-                rv_buf_putc(&b2, '0');
-            rv_buf_put(&b2, tmp.p, tmp.len);
-            rv_buf_free(&tmp);
-            tmp = b2;
+            size_t want = tmp->len == 8 ? 9 : 5;
+            size_t pad = want - tmp->len;
+            rv_buf_reserve(tmp, pad);
+            memmove(tmp->p + pad, tmp->p, tmp->len);
+            memset(tmp->p, '0', pad);
+            tmp->len = want;
         }
-        if (tmp.len == 5 || (tmp.len == 9 && st->flag)) {
-            rv_buf_put(out, tmp.p, 5);
-        } else if (tmp.len == 9) {
-            rv_buf_put(out, tmp.p, 5);
+        if (tmp->len == 5 || (tmp->len == 9 && st->flag)) {
+            rv_buf_put(out, tmp->p, 5);
+        } else if (tmp->len == 9) {
+            rv_buf_put(out, tmp->p, 5);
             rv_buf_putc(out, '-');
-            rv_buf_put(out, tmp.p + 5, 4);
+            rv_buf_put(out, tmp->p + 5, 4);
         } else {
-            rv_buf_free(&tmp);
             return 0;
         }
-        rv_buf_free(&tmp);
         return 1;
     }
     return 0;
@@ -744,23 +744,21 @@ static int apply_step(const step *st, const char *s, size_t n, rv_buf *out, int 
 
 int rv_xf_apply(const rv_xf *xf, const char *s, size_t n, rv_buf *out, int current_year)
 {
-    rv_buf a, b, t;
-    size_t i;
+    /* Each step reads the previous step's output and writes the other work
+     * buffer; the last step writes to out directly. */
+    const char *cur = s;
+    size_t i, curlen = n;
+    rv_buf *dst;
     int ok = 1;
-    rv_buf_init(&a);
-    rv_buf_init(&b);
-    rv_buf_put(&a, s, n);
-    for (i = 0; i < xf->n && ok; i++) {
-        b.len = 0;
-        ok = apply_step(&xf->steps[i], a.p ? a.p : "", a.len, &b, current_year);
-        t = a;
-        a = b;
-        b = t;
-    }
     out->len = 0;
-    if (ok)
-        rv_buf_put(out, a.p ? a.p : "", a.len);
-    rv_buf_free(&a);
-    rv_buf_free(&b);
+    for (i = 0; i < xf->n && ok; i++) {
+        dst = i + 1 == xf->n ? out : &xf->work[i & 1];
+        dst->len = 0;
+        ok = apply_step(&xf->steps[i], cur, curlen, dst, &xf->work[2], current_year);
+        cur = dst->p ? dst->p : "";
+        curlen = dst->len;
+    }
+    if (!ok)
+        out->len = 0;
     return ok;
 }

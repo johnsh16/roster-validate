@@ -209,6 +209,7 @@ int rv_csv_init(rv_csv *c, rv_dec *dec, int *err)
     c->delim = ',';
     c->trim = 1;
     c->line = 1;
+    c->stop_delim = -1;
     while (c->len < SAMPLE) {
         r = rv_dec_read(dec, c->buf + c->len, c->cap - c->len, err);
         if (r < 0) {
@@ -283,8 +284,14 @@ static int peekc(rv_csv *c, int *err)
 static void finish_field(rv_csv *c, rv_record *r, size_t start)
 {
     unsigned char *p = (unsigned char *)r->text.p + start;
-    size_t n = r->text.len - start, i, j = 0, a, b;
+    size_t n = r->text.len - start, i, j, a, b;
+    /* skip the part that needs no change (usually all of it) */
     for (i = 0; i < n; i++) {
+        unsigned char ch = p[i];
+        if (ch < 0x20 || ch == 0x7F || ch == 0xC2)
+            break;
+    }
+    for (j = i; i < n; i++) {
         unsigned char ch = p[i];
         if (ch < 0x20 || ch == 0x7F) {
             p[j++] = ' ';
@@ -319,7 +326,7 @@ static void finish_field(rv_csv *c, rv_record *r, size_t start)
             memmove(p, p + a, b - a);
     }
     r->text.len = start + (b - a);
-    rv_buf_putc(&r->text, 0);
+    RV_BUF_PUTC(&r->text, 0);
     push_field(r, start, b - a);
 }
 
@@ -333,6 +340,42 @@ int rv_csv_next(rv_csv *c, rv_record *r, int *err)
     r->unterminated = 0;
     r->line = c->line;
     for (;;) {
+        /* Fast path: copy a run of bytes that need no attention (not a
+         * delimiter, quote or line end) in one go. Whatever ends the run is
+         * handled one byte at a time below. */
+        if (c->pos < c->len) {
+            const unsigned char *b = c->buf + c->pos, *e = c->buf + c->len, *q = b, *t;
+            if (in_q) {
+                while (q < e && *q != DQ && *q != 0x0A && *q != 0x0D)
+                    q++;
+            } else {
+                const unsigned char *stop = c->stop;
+                if (c->stop_delim != c->delim) {
+                    memset(c->stop, 0, sizeof c->stop);
+                    c->stop[c->delim] = c->stop[DQ] = c->stop[0x0A] = c->stop[0x0D] = 1;
+                    c->stop_delim = c->delim;
+                }
+                while (q < e && !stop[*q])
+                    q++;
+            }
+            if (q > b) {
+                if (!in_q) {
+                    if (!started)
+                        r->line = c->line;
+                    for (t = b; t < q; t++) {
+                        if (*t != ' ') {
+                            only_space = 0;
+                            at_start = 0;
+                            break;
+                        }
+                    }
+                    started = 1;
+                }
+                rv_buf_put(&r->text, (const char *)b, (size_t)(q - b));
+                c->pos += (size_t)(q - b);
+                continue;
+            }
+        }
         ch = nextc(c, err);
         if (ch == -2)
             return -1;

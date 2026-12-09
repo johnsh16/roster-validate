@@ -37,7 +37,11 @@ test-asan: build/asan/roster-validate build/asan/test-unit
 	./build/asan/test-unit
 	python3 tests/test_cli.py build/asan/roster-validate
 
+# Throughput on generated rosters (see docs/PERFORMANCE.md).
+bench: $(BIN)
+	python3 tools/bench.py $(BIN) 200000 3
+
 clean:
 	rm -rf build
 
-.PHONY: all test test-asan clean
+.PHONY: all test test-asan bench clean
