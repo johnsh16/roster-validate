@@ -53,6 +53,7 @@ typedef struct {
     unsigned long *lo, *hi;
     size_t n, cap;
     int neg;
+    unsigned char ascii[16]; /* membership of code points 0-127, filled after parsing */
 } cclass;
 
 typedef struct {
@@ -60,6 +61,23 @@ typedef struct {
     unsigned long arg; /* code point, class index, neg flag, look index */
     int x, y;
 } inst;
+
+typedef struct {
+    int pc;
+    size_t pos;
+} frame;
+
+/* Working memory reused by every search with this regex, so that a search
+ * does not allocate. Grown as needed; freed with the regex. A compiled regex
+ * belongs to one run (one config), so it is never used by two threads. */
+typedef struct {
+    unsigned char *memo;
+    size_t memocap;
+    frame *stack;
+    size_t stackcap;
+    signed char *lookcache;
+    size_t lookcap;
+} workspace;
 
 struct rv_re {
     inst *prog;
@@ -69,6 +87,7 @@ struct rv_re {
     int nlooks;
     int flags;
     int anchored;
+    workspace *ws;
 };
 
 typedef struct {
@@ -121,6 +140,7 @@ static int new_class(rv_re *re)
     c->lo = c->hi = NULL;
     c->n = c->cap = 0;
     c->neg = 0;
+    memset(c->ascii, 0, sizeof c->ascii);
     return re->ncls++;
 }
 
@@ -785,7 +805,32 @@ void rv_re_free(rv_re *re)
     }
     free(re->cls);
     free(re->prog);
+    if (re->ws) {
+        free(re->ws->memo);
+        free(re->ws->stack);
+        free(re->ws->lookcache);
+        free(re->ws);
+    }
     free(re);
+}
+
+/* 1 if every match of n must start where n starts with ^ (BOL). Without the
+ * m flag, ^ matches only at position 0, so such a pattern is tried only
+ * there. Conservative: 0 when unsure. */
+static int starts_with_bol(const node *n)
+{
+    switch (n->type) {
+    case N_BOL:
+        return 1;
+    case N_CAT:
+        return starts_with_bol(n->a) || (n->a->type == N_EMPTY && starts_with_bol(n->b));
+    case N_ALT:
+        return starts_with_bol(n->a) && starts_with_bol(n->b);
+    case N_REP:
+        return n->min >= 1 && starts_with_bol(n->a);
+    default:
+        return 0;
+    }
 }
 
 static void set_err(char *err, size_t errsz, const char *msg)
@@ -845,7 +890,15 @@ rv_re *rv_re_compile(const char *pat, size_t len, int flags, char *err, size_t e
         emit(&g, I_MATCH, 0, 0, 0);
     }
     re->nlooks = g.nlooks;
-    re->anchored = !(flags & RV_RE_MULTILINE) && re->plen > 0 && re->prog[0].op == I_BOL;
+    re->anchored = !(flags & RV_RE_MULTILINE) &&
+                   ((re->plen > 0 && re->prog[0].op == I_BOL) || starts_with_bol(root));
+    for (li = 0; li < re->ncls; li++) {
+        unsigned long ch;
+        for (ch = 0; ch < 0x80; ch++)
+            if (class_has(&re->cls[li], ch))
+                re->cls[li].ascii[ch >> 3] |= (unsigned char)(1 << (ch & 7));
+    }
+    re->ws = (workspace *)rv_calloc(1, sizeof *re->ws);
     free(g.looks);
     free(g.lookpc);
     for (i = 0; i < ps.nn; i++)
@@ -893,15 +946,10 @@ typedef struct {
     const rv_re *re;
     const unsigned char *s;
     size_t n;
-    unsigned long steps;
+    unsigned long steps, limit; /* give up when steps exceed limit */
     signed char *lookcache; /* nlooks x (n+1): 0 unknown, 1 true, -1 false */
     int gave_up;
 } matcher;
-
-typedef struct {
-    int pc;
-    size_t pos;
-} frame;
 
 static int is_word(int c)
 {
@@ -913,7 +961,8 @@ static int is_lineterm(unsigned long cp)
     return cp == 0x0A || cp == 0x0D || cp == 0x2028 || cp == 0x2029;
 }
 
-static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *endpos);
+static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *endpos,
+               frame **stackp, size_t *capp);
 
 /* Memo bitmap for (instruction, position) states, or NULL if it would be
  * too big (then only the step limit bounds the work). Overflow-safe for a
@@ -932,27 +981,45 @@ static int look(matcher *m, int li, int pc, size_t pos)
     unsigned char *memo;
     size_t end;
     int r;
+    frame *stack = NULL;
+    size_t cap = 0;
     if (*slot)
         return *slot > 0;
+    /* nested inside run(): uses its own memory, not the workspace */
     memo = new_memo(m->re, m->n);
-    r = run(m, pc, pos, memo, &end);
+    r = run(m, pc, pos, memo, &end, &stack, &cap);
     free(memo);
+    free(stack);
     if (r < 0)
         return -1;
     *slot = (signed char)(r ? 1 : -1);
     return r;
 }
 
-static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *endpos)
+/* stack/cap: the backtracking stack, allocated here if *stackp is NULL and
+ * kept by the caller (written back at once when it moves, so that an
+ * out-of-memory longjmp leaves no dangling pointer). */
+static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *endpos,
+               frame **stackp, size_t *capp)
 {
     const rv_re *re = m->re;
     const unsigned char *s = m->s;
-    size_t n = m->n, pos, nstack = 0, cap = 64, bit;
-    frame *stack = (frame *)rv_malloc(cap * sizeof *stack);
+    size_t n = m->n, pos, nstack = 0, cap = *capp, bit;
+    frame *stack = *stackp;
     const inst *in;
+    const cclass *cc;
     unsigned long cp;
     size_t k;
     int pc, r;
+    unsigned long steps = m->steps, limit = m->limit; /* in registers; m->steps is
+                                                         updated around look() and on return */
+
+    if (!stack) {
+        cap = 64;
+        stack = (frame *)rv_malloc(cap * sizeof *stack);
+        *stackp = stack;
+        *capp = cap;
+    }
 
     stack[nstack].pc = pc0;
     stack[nstack].pos = pos0;
@@ -962,9 +1029,9 @@ static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *en
         pc = stack[nstack].pc;
         pos = stack[nstack].pos;
         for (;;) {
-            if (++m->steps > MAX_STEPS) {
+            if (++steps > limit) {
+                m->steps = steps;
                 m->gave_up = 1;
-                free(stack);
                 return -1;
             }
             if (memo) {
@@ -999,6 +1066,13 @@ static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *en
             case I_ANY:
                 if (pos >= n)
                     goto fail;
+                if (s[pos] < 0x80) {
+                    if (!(re->flags & RV_RE_DOTALL) && (s[pos] == 0x0A || s[pos] == 0x0D))
+                        goto fail;
+                    pos++;
+                    pc++;
+                    continue;
+                }
                 k = rv_utf8_decode(s + pos, n - pos, &cp);
                 if (!(re->flags & RV_RE_DOTALL) && is_lineterm(cp))
                     goto fail;
@@ -1008,8 +1082,16 @@ static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *en
             case I_CLASS:
                 if (pos >= n)
                     goto fail;
+                cc = &re->cls[in->arg];
+                if (s[pos] < 0x80) {
+                    if (!(cc->ascii[s[pos] >> 3] & (1 << (s[pos] & 7))))
+                        goto fail;
+                    pos++;
+                    pc++;
+                    continue;
+                }
                 k = rv_utf8_decode(s + pos, n - pos, &cp);
-                if (!class_has(&re->cls[in->arg], cp))
+                if (!class_has(cc, cp))
                     goto fail;
                 pos += k;
                 pc++;
@@ -1018,6 +1100,8 @@ static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *en
                 if (nstack == cap) {
                     cap *= 2;
                     stack = (frame *)rv_realloc(stack, cap * sizeof *stack);
+                    *stackp = stack;
+                    *capp = cap;
                 }
                 stack[nstack].pc = in->y;
                 stack[nstack].pos = pos;
@@ -1050,51 +1134,65 @@ static int run(matcher *m, int pc0, size_t pos0, unsigned char *memo, size_t *en
                 goto fail;
             }
             case I_LOOK:
+                m->steps = steps;
                 r = look(m, in->y, in->x, pos);
-                if (r < 0) {
-                    free(stack);
+                steps = m->steps;
+                if (r < 0)
                     return -1;
-                }
                 if (r != (int)in->arg) { /* arg 0: positive wants 1; arg 1: negative wants 0 */
                     pc++;
                     continue;
                 }
                 goto fail;
             case I_MATCH:
+                m->steps = steps;
                 *endpos = pos;
-                free(stack);
                 return 1;
             }
         fail:
             break;
         }
     }
-    free(stack);
+    m->steps = steps;
     return 0;
 }
 
-int rv_re_search(const rv_re *re, const char *str, size_t n, size_t start, size_t *ms, size_t *me)
+/* Capacity to grow a workspace buffer of capacity cap to hold need bytes. */
+static size_t grow_cap(size_t cap, size_t need)
 {
-    matcher m;
-    unsigned char *memo;
+    size_t c = cap ? cap : 256;
+    while (c < need)
+        c = c > ((size_t)-1) / 2 ? need : c * 2;
+    return c;
+}
+
+/* Make *p (capacity *cap) hold at least need zero bytes. The old block is
+ * freed and the fields cleared before allocating, so an out-of-memory
+ * longjmp leaves nothing dangling for rv_re_free. */
+#define WS_ZERO(p, cap, need, type)                     \
+    do {                                                \
+        if ((need) > (cap)) {                           \
+            size_t c_ = grow_cap((cap), (need));        \
+            free(p);                                    \
+            (p) = NULL;                                 \
+            (cap) = 0;                                  \
+            (p) = (type)rv_malloc(c_);                  \
+            (cap) = c_;                                 \
+        }                                               \
+        memset((p), 0, (need));                         \
+    } while (0)
+
+/* Try start positions from start on; as the loop in rv_re_search. */
+static int search_from(matcher *m, workspace *ws, size_t start, unsigned char *memo, size_t *ms, size_t *me)
+{
     size_t pos, end;
     int r = 0;
-
-    m.re = re;
-    m.s = (const unsigned char *)str;
-    m.n = n;
-    m.steps = 0;
-    m.gave_up = 0;
-    m.lookcache = NULL;
-    if (re->nlooks)
-        m.lookcache = (signed char *)rv_calloc((size_t)re->nlooks, n + 1);
-    memo = new_memo(re, n);
-    for (pos = start; pos <= n; pos++) {
-        if (pos < n && pos > start && (m.s[pos] & 0xC0) == 0x80)
+    for (pos = start; pos <= m->n; pos++) {
+        if (pos < m->n && pos > start && (m->s[pos] & 0xC0) == 0x80)
             continue; /* start only on character boundaries */
-        if (re->anchored && pos > 0)
+        if (m->re->anchored && pos > 0)
             break;
-        r = run(&m, 0, pos, memo, &end);
+        r = run(m, 0, pos, memo, &end, &ws->stack, &ws->stackcap);
         if (r != 0) {
             if (r > 0) {
                 *ms = pos;
@@ -1103,7 +1201,70 @@ int rv_re_search(const rv_re *re, const char *str, size_t n, size_t start, size_
             break;
         }
     }
-    free(memo);
-    free(m.lookcache);
     return r;
+}
+
+/*
+ * A search first runs without the memo bitmap, with a small step budget.
+ * Most validation patterns on most fields finish in a few steps per
+ * character, and then the memo (clearing it, and checking and setting a bit
+ * at every step) is pure overhead.
+ *
+ * The result is the same as the memoised search. Both explore states in the
+ * same depth-first order; the memo only cuts off a state seen before. Such a
+ * state either failed already (exploring it again fails again: every test
+ * depends only on the position, and lookaheads are cached per position), or
+ * is still being explored (an empty iteration led back to it). In the second
+ * case the run without memo repeats the same path forever, finding nothing
+ * new, until the budget runs out. So if the run without memo ends within the
+ * budget, it found what the memoised search finds; otherwise the search is
+ * done again from scratch, with the memo, the lookahead cache cleared and the
+ * full step limit, exactly as before.
+ */
+int rv_re_search(const rv_re *re, const char *str, size_t n, size_t start, size_t *ms, size_t *me)
+{
+    matcher m;
+    workspace *ws = re->ws;
+    unsigned char *memo = NULL;
+    size_t plen = (size_t)re->plen, looksz = 0;
+    unsigned long budget;
+    int r;
+
+    if (re->anchored && start > 0)
+        return 0; /* ^ matches only at position 0 */
+    m.re = re;
+    m.s = (const unsigned char *)str;
+    m.n = n;
+    m.steps = 0;
+    m.gave_up = 0;
+    m.lookcache = NULL;
+    if (re->nlooks) {
+        if (n + 1 > ((size_t)-1) / (size_t)re->nlooks)
+            return -1; /* cannot happen for a field held in memory */
+        looksz = (size_t)re->nlooks * (n + 1);
+        WS_ZERO(ws->lookcache, ws->lookcap, looksz, signed char *);
+        m.lookcache = ws->lookcache;
+    }
+
+    /* without the memo */
+    budget = 64 + 4 * (unsigned long)plen + 16 * (unsigned long)(n < 100000 ? n : 100000);
+    if (budget < MAX_STEPS) {
+        m.limit = budget;
+        r = search_from(&m, ws, start, NULL, ms, me);
+        if (!m.gave_up)
+            return r;
+        m.steps = 0;
+        m.gave_up = 0;
+        if (looksz)
+            memset(m.lookcache, 0, looksz);
+    }
+
+    /* with the memo bitmap for (instruction, position) states, or none if it
+     * would be too big (then only the step limit bounds the work) */
+    m.limit = MAX_STEPS;
+    if (n + 1 <= (MAX_MEMO_BYTES * 8) / (plen ? plen : 1)) {
+        WS_ZERO(ws->memo, ws->memocap, plen * (n + 1) / 8 + 1, unsigned char *);
+        memo = ws->memo;
+    }
+    return search_from(&m, ws, start, memo, ms, me);
 }

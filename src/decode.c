@@ -21,6 +21,7 @@
 #endif
 
 #define HEAD 4096
+#define HIGH_BITS (~0UL / 0xFF * 0x80) /* 0x8080...80 in an unsigned long */
 
 static void set_name(rv_plan *p, const char *s)
 {
@@ -224,7 +225,16 @@ int rv_analyze(rv_src *src, const char *forced, rv_plan *plan, int *err)
             i = 0;
             while (i < n) {
                 if (buf[i] < 0x80) {
+                    /* ASCII: skip a word at a time while no byte has the
+                     * high bit set */
+                    unsigned long w;
                     i++;
+                    while (i + sizeof w <= n) {
+                        memcpy(&w, buf + i, sizeof w);
+                        if (w & HIGH_BITS)
+                            break;
+                        i += sizeof w;
+                    }
                     continue;
                 }
                 k = rv_utf8_valid_len(buf + i, n - i);
@@ -369,16 +379,23 @@ long rv_dec_read(rv_dec *d, unsigned char *dst, size_t cap, int *err)
             }
             break;
         case RV_ENC_CP1252:
-            out += put_cp(dst + out, rv_cp1252[s[0]]);
-            d->pos++;
+        case RV_ENC_EBCDIC: {
+            /* One byte per character: decode a run here, on the same
+             * conditions as the loop above, so the output is cut into the
+             * same pieces as one character per pass would give. */
+            const unsigned short *t = d->plan.kind == RV_ENC_CP1252 ? rv_cp1252 : d->plan.table;
+            int ebcdic = d->plan.kind == RV_ENC_EBCDIC;
+            do {
+                cp = t[d->in[d->pos++]];
+                if (ebcdic && cp == 0x85)
+                    cp = 0x0A; /* EBCDIC NL (0x15) is a line end */
+                if (cp < 0x80)
+                    dst[out++] = (unsigned char)cp;
+                else
+                    out += put_cp(dst + out, cp);
+            } while (out + 4 <= cap && d->pos < d->len && (d->len - d->pos >= 4 || d->eof));
             break;
-        case RV_ENC_EBCDIC:
-            cp = d->plan.table[s[0]];
-            if (cp == 0x85)
-                cp = 0x0A; /* EBCDIC NL (0x15) is a line end */
-            out += put_cp(dst + out, cp);
-            d->pos++;
-            break;
+        }
         default: /* UTF-16 */
             if (avail < 2) {
                 d->pos += avail;

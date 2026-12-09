@@ -36,6 +36,7 @@ typedef struct {
     rv_record rec, hdr;
     rv_dedup *dd;
     rv_buf scratch, ebuf;
+    rv_buf line;      /* one output line, built before it is written */
     row_err *errs;
     size_t nerr, errcap;
     int year;
@@ -84,98 +85,111 @@ static void cleanup(ctx *c)
     c->dd = NULL;
     rv_buf_free(&c->scratch);
     rv_buf_free(&c->ebuf);
+    rv_buf_free(&c->line);
     free(c->errs);
     c->errs = NULL;
 }
 
 /* ------------------------------------------------------------ writing */
 
-static void put_quoted(rv_out *o, const char *s, size_t n)
+/* Append s[0..n) to b in double quotes, doubling any quote inside. */
+static void put_quoted(rv_buf *b, const char *s, size_t n)
 {
-    size_t i, start = 0;
-    rv_out_write(o, "\"", 1);
-    for (i = 0; i < n; i++) {
-        if (s[i] == '"') {
-            rv_out_write(o, s + start, i + 1 - start);
-            rv_out_write(o, "\"", 1);
-            start = i + 1;
-        }
+    const char *end = s + n, *q;
+    rv_buf_reserve(b, n + 3); /* room for the usual case: no quote inside */
+    b->p[b->len++] = '"';
+    while (s < end && (q = (const char *)memchr(s, '"', (size_t)(end - s))) != NULL) {
+        rv_buf_put(b, s, (size_t)(q - s) + 1); /* up to and including the quote */
+        rv_buf_putc(b, '"');
+        s = q + 1;
     }
-    rv_out_write(o, s + start, n - start);
-    rv_out_write(o, "\"", 1);
+    rv_buf_put(b, s, (size_t)(end - s));
+    RV_BUF_PUTC(b, '"');
 }
 
 /* Error CSV: quote only when needed, so numbers stay plain. */
-static void put_err_field(rv_out *o, const char *s, size_t n)
+static void put_err_field(rv_buf *b, const char *s, size_t n)
 {
     size_t i;
     for (i = 0; i < n; i++)
         if (s[i] == ',' || s[i] == '"' || s[i] == 0x0A || s[i] == 0x0D)
             break;
     if (i < n || (n && (s[0] == ' ' || s[n - 1] == ' ')))
-        put_quoted(o, s, n);
+        put_quoted(b, s, n);
     else
-        rv_out_write(o, s, n);
+        rv_buf_put(b, s, n);
 }
 
-static void put_eol(ctx *c, rv_out *o)
+static void put_eol(ctx *c, rv_buf *b)
 {
     if (c->cfg.crlf)
-        rv_out_write(o, "\r\n", 2);
+        rv_buf_put(b, "\r\n", 2);
     else
-        rv_out_write(o, "\n", 1);
+        rv_buf_putc(b, '\n');
+}
+
+/* Write the line built in c->line to o, and empty it. */
+static void flush_line(ctx *c, rv_out *o)
+{
+    rv_out_write(o, c->line.p, c->line.len);
+    c->line.len = 0;
 }
 
 static void write_error(ctx *c, long row, int seq, const char *val, size_t vlen,
                         const char *msg, size_t mlen, const char *outcome)
 {
-    char num[32];
-    size_t n = rv_fmt_long(num, row);
-    rv_out_write(c->errf, num, n);
-    rv_out_write(c->errf, ",", 1);
-    if (seq > 0) {
-        n = rv_fmt_long(num, seq);
-        rv_out_write(c->errf, num, n);
-    }
-    rv_out_write(c->errf, ",", 1);
-    put_err_field(c->errf, val, vlen);
-    rv_out_write(c->errf, ",", 1);
-    put_err_field(c->errf, msg, mlen);
-    rv_out_write(c->errf, ",", 1);
-    put_err_field(c->errf, outcome, strlen(outcome));
-    put_eol(c, c->errf);
+    rv_buf *b = &c->line;
+    b->len = 0;
+    rv_buf_putl(b, row);
+    rv_buf_putc(b, ',');
+    if (seq > 0)
+        rv_buf_putl(b, seq);
+    rv_buf_putc(b, ',');
+    put_err_field(b, val, vlen);
+    rv_buf_putc(b, ',');
+    put_err_field(b, msg, mlen);
+    rv_buf_putc(b, ',');
+    put_err_field(b, outcome, strlen(outcome));
+    put_eol(c, b);
+    flush_line(c, c->errf);
 }
 
 static void write_row(ctx *c, const rv_record *r)
 {
     size_t i;
+    rv_buf *b = &c->line;
+    b->len = 0;
     for (i = 0; i < r->n; i++) {
         if (i)
-            rv_out_write(c->out, ",", 1);
-        put_quoted(c->out, r->text.p + r->off[i], r->flen[i]);
+            RV_BUF_PUTC(b, ',');
+        put_quoted(b, r->text.p + r->off[i], r->flen[i]);
     }
-    put_eol(c, c->out);
+    put_eol(c, b);
+    flush_line(c, c->out);
 }
 
 static void write_header(ctx *c)
 {
     size_t i;
     const rv_record *h = &c->hdr;
+    rv_buf *b = &c->line;
     int use_input = c->cfg.output_header == RV_OUTHDR_INPUT && h->n == c->cfg.ncols;
+    b->len = 0;
     for (i = 0; i < c->cfg.ncols; i++) {
         if (i)
-            rv_out_write(c->out, ",", 1);
+            rv_buf_putc(b, ',');
         if (use_input) {
-            put_quoted(c->out, h->text.p + h->off[i], h->flen[i]);
+            put_quoted(b, h->text.p + h->off[i], h->flen[i]);
         } else if (c->cfg.cols[i]) {
-            put_quoted(c->out, c->cfg.cols[i]->name, strlen(c->cfg.cols[i]->name));
+            put_quoted(b, c->cfg.cols[i]->name, strlen(c->cfg.cols[i]->name));
         } else {
             char num[40] = "Column ";
             size_t n = 7 + rv_fmt_long(num + 7, (long)i + 1);
-            put_quoted(c->out, num, n);
+            put_quoted(b, num, n);
         }
     }
-    put_eol(c, c->out);
+    put_eol(c, b);
+    flush_line(c, c->out);
 }
 
 /* ------------------------------------------------------------ checks */
@@ -492,8 +506,10 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
     if (rv_out_create(final_out, in_place ? p->input_path : NULL, &c->out, &err) != 0)
         return fail_io(res, RV_E_OUTPUT_IO, err, in_place ? "cannot create a temporary file beside the input file"
                                                           : "cannot create the output file");
-    rv_out_write(c->errf, "row,column,value,error,outcome", 30);
-    put_eol(c, c->errf);
+    c->line.len = 0;
+    rv_buf_put(&c->line, "row,column,value,error,outcome", 30);
+    put_eol(c, &c->line);
+    flush_line(c, c->errf);
     if (c->cfg.dedupe != RV_DEDUPE_NONE)
         c->dd = rv_dedup_new();
 
@@ -692,6 +708,7 @@ int rv_run(const rv_paths *paths, rv_result *res)
     rv_record_init(&c->hdr);
     rv_buf_init(&c->scratch);
     rv_buf_init(&c->ebuf);
+    rv_buf_init(&c->line);
     now = time(NULL);
     tm = localtime(&now);
     c->year = tm ? tm->tm_year + 1900 : 2026;

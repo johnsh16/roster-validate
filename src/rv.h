@@ -106,6 +106,10 @@ void rv_buf_puts(rv_buf *b, const char *s);
 void rv_buf_putl(rv_buf *b, long v);
 void rv_buf_put_cp(rv_buf *b, unsigned long cp); /* append as UTF-8 */
 const char *rv_buf_cstr(rv_buf *b);              /* NUL-terminated view */
+/* rv_buf_putc without a function call when there is room (b is evaluated
+ * more than once: pass a plain pointer). */
+#define RV_BUF_PUTC(b, c) \
+    ((b)->len + 2 <= (b)->cap ? (void)((b)->p[(b)->len++] = (char)(c)) : rv_buf_putc((b), (c)))
 
 /* ---------------------------------------------------------------- text helpers (ASCII, locale-free) */
 
@@ -214,6 +218,8 @@ typedef struct {
     unsigned char delim;
     int trim;
     long line;
+    unsigned char stop[256]; /* bytes that end a plain run, for stop_delim */
+    int stop_delim;          /* delimiter stop[] was built for, -1 = none */
 } rv_csv;
 
 typedef struct {

@@ -84,7 +84,8 @@ void rv_buf_reserve(rv_buf *b, size_t extra)
 
 void rv_buf_put(rv_buf *b, const char *s, size_t n)
 {
-    rv_buf_reserve(b, n);
+    if (b->len >= b->cap || n >= b->cap - b->len) /* need len + n + 1 <= cap */
+        rv_buf_reserve(b, n);
     if (n)
         memcpy(b->p + b->len, s, n);
     b->len += n;
@@ -92,7 +93,8 @@ void rv_buf_put(rv_buf *b, const char *s, size_t n)
 
 void rv_buf_putc(rv_buf *b, int c)
 {
-    rv_buf_reserve(b, 1);
+    if (b->len + 2 > b->cap)
+        rv_buf_reserve(b, 1);
     b->p[b->len++] = (char)c;
 }
 
@@ -114,7 +116,7 @@ void rv_buf_put_cp(rv_buf *b, unsigned long cp)
     if (cp >= 0xD800 && cp <= 0xDFFF)
         cp = 0xFFFD;
     if (cp < 0x80) {
-        rv_buf_putc(b, (int)cp);
+        RV_BUF_PUTC(b, (int)cp);
     } else if (cp < 0x800) {
         t[0] = (char)(0xC0 | (cp >> 6));
         t[1] = (char)(0x80 | (cp & 0x3F));
