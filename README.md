@@ -76,6 +76,24 @@ same results as long as the input and config have not changed. (One exception:
 with the default date pivot, a two-digit year is read against the current
 year, so the two calls can differ if a new year starts in between.)
 
+### The roster as a CLOB
+
+When the roster arrives in a CLOB, `ROSTER_VALIDATE_CLOB` takes it directly
+and returns the error CSV as a CLOB. Nothing is written to the IFS, except a
+cleaned file if you ask for one:
+
+```sql
+CALL ROSTERLIB.ROSTER_VALIDATE_CLOB(:ROSTER, '/rosters/config/roster.json', '*NONE',
+                                    :ERRORS, :RC, :MSG, :READ, :WRITTEN, :DROPPED, :DUPS, :ERRORS_LOGGED);
+```
+
+Both CLOBs can be up to 2 GB. The roster is passed by locator and read in
+1 MB pieces, so it is never copied whole. Db2 converts it to UTF-8 on the way
+in, so `options.encoding` does not apply. The output path is `'*NONE'` (errors
+only) or an IFS file; `''` is refused (return code 10), because there is no
+input file to replace. Return codes and counts are as for `ROSTER_VALIDATE`.
+For codes 10 and above, except 31, `ERRORS` is an empty CLOB.
+
 For building, the procedure definition and an example calling procedure, see
 [docs/IBMI.md](docs/IBMI.md). The config format is in [docs/CONFIG.md](docs/CONFIG.md).
 

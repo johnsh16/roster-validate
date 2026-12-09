@@ -36,6 +36,7 @@ struct rv_in {
 };
 
 struct rv_out {
+    rv_sink *sink;  /* not NULL: bytes go to the sink, there is no file */
     int fd;
     char *tmp;
     char *final;
@@ -185,6 +186,7 @@ int rv_out_create(const char *final_path, const char *copy_mode_from, rv_out **o
         mode = st.st_mode & 0777;
 
     o = (rv_out *)rv_malloc(sizeof *o);
+    o->sink = NULL;
     o->final = rv_memdup(final_path, n);
     o->tmp = (char *)rv_malloc(n + 48);
     o->used = 0;
@@ -213,10 +215,28 @@ int rv_out_create(const char *final_path, const char *copy_mode_from, rv_out **o
     return 0;
 }
 
+void rv_out_from_sink(rv_sink *s, rv_out **out)
+{
+    rv_out *o = (rv_out *)rv_malloc(sizeof *o);
+    o->sink = s;
+    o->fd = -1;
+    o->tmp = NULL;
+    o->final = NULL;
+    o->used = 0;
+    o->err = 0;
+    *out = o;
+}
+
 static void flush_buf(rv_out *o)
 {
     size_t done = 0;
     long w;
+    if (o->sink) {
+        if (!o->err && o->used)
+            o->err = o->sink->write(o->sink->ctx, o->buf, o->used);
+        o->used = 0;
+        return;
+    }
     while (!o->err && done < o->used) {
         w = (long)write(o->fd, o->buf + done, o->used - done);
         if (w < 0) {
@@ -264,6 +284,17 @@ int rv_out_commit(rv_out *o, int *err)
 {
     int rc;
     flush_buf(o);
+    if (o->sink) {
+        if (o->err) {
+            *err = o->err;
+            o->sink->abort(o->sink->ctx);
+            free(o);
+            return -1;
+        }
+        rc = o->sink->commit(o->sink->ctx, err);
+        free(o);
+        return rc;
+    }
     if (!o->err && fsync(o->fd) != 0 && errno != EINVAL)
         o->err = errno;
     if (close(o->fd) != 0 && !o->err)
@@ -293,6 +324,11 @@ void rv_out_abort(rv_out *o)
 {
     if (!o)
         return;
+    if (o->sink) {
+        o->sink->abort(o->sink->ctx);
+        free(o);
+        return;
+    }
     close(o->fd);
     unlink(o->tmp);
     out_free(o);

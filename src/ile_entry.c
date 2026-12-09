@@ -56,6 +56,7 @@ int main(int argc, char *argv[])
         /* Called with the wrong parameter list: nothing safe to write to. */
         return RV_E_ARGS;
     }
+    memset(&paths, 0, sizeof paths);
     paths.input_path = trim_path(argv[1]);
     paths.config_path = trim_path(argv[2]);
     paths.output_path = trim_path(argv[3]);

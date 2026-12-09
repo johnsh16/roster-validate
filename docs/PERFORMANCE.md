@@ -170,6 +170,23 @@ likely the larger part. `tools/bench.py --errors-only` measures this mode;
 `make bench` on the IBM i itself (PASE with gcc) gives the number that
 matters.
 
+## The roster as a CLOB
+
+`ROSTER_VALIDATE_CLOB` takes the roster as a CLOB and returns the error CSV
+as a CLOB (up to 2 GB each), so the caller no longer writes the CLOB to the
+IFS, and reads the error file back from it. The core reads its input through
+a source callback (`rv_src`) and writes the error CSV through a sink
+(`rv_sink`); the file paths are unchanged and use the same code. The CLOB
+input is UTF-8 (Db2 converts it), so it is not analysed for its encoding and
+is read exactly once, in 1 MB `SUBSTR` pieces. A file is read twice: once to
+detect the encoding and once to validate it. The error CSV is added to the
+result 4 MB at a time.
+
+`--memory` and `--clob` on the command line take the same path from memory.
+They give the same output as file mode on every benchmark and edge-case file
+(72 runs), and the CLOB entry point, run against an in-memory LOB mock, gives
+the same results as `--clob` (134 runs, with and without `*NONE`).
+
 ## Checking that nothing changed
 
 Every change is meant to leave the output byte for byte the same. Besides

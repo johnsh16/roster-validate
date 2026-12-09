@@ -47,6 +47,11 @@ static long file_read(void *c, unsigned char *buf, size_t n, int *err)
     return rv_in_read((rv_in *)c, buf, n, err);
 }
 
+static int file_rewind(void *c, int *err)
+{
+    return rv_in_rewind((rv_in *)c, err);
+}
+
 static void set_detail(rv_result *res, const char *s, size_t n)
 {
     if (n >= RV_DETAIL_MAX)
@@ -433,18 +438,22 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
     rv_buf m;
 
     /* --- parameters --- */
-    if (rv_path_empty(p->input_path))
+    if (!p->input_src && rv_path_empty(p->input_path))
         return fail_io(res, RV_E_ARGS, 0, "no input file given");
     if (rv_path_empty(p->config_path))
         return fail_io(res, RV_E_ARGS, 0, "no config file given");
-    if (rv_path_empty(p->error_path))
+    if (!p->error_sink && rv_path_empty(p->error_path))
         return fail_io(res, RV_E_ARGS, 0, "no error file given");
+    if (p->input_src && rv_path_empty(p->output_path) && !rv_path_none(p->output_path))
+        return fail_io(res, RV_E_ARGS, 0, "the input is not a file, so it cannot be replaced: "
+                                          "give an output file, or *NONE for errors only");
     /* *NONE: errors only. The rows are validated exactly as in a full run,
      * but no cleaned file is written and the input is left alone; a later
      * full run writes the cleaned file. */
     errors_only = rv_path_none(p->output_path);
     res->errors_only = errors_only;
-    in_place = !errors_only && (rv_path_empty(p->output_path) || rv_same_file(p->input_path, p->output_path));
+    in_place = !errors_only && !p->input_src &&
+               (rv_path_empty(p->output_path) || rv_same_file(p->input_path, p->output_path));
     final_out = errors_only ? NULL : in_place ? p->input_path : p->output_path;
     if (rv_same_file(p->error_path, p->input_path) || (final_out && rv_same_file(p->error_path, final_out)) ||
         rv_same_file(p->error_path, p->config_path))
@@ -461,13 +470,22 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
     c->cfg_loaded = 1;
 
     /* --- input: encoding --- */
-    if (rv_in_open(p->input_path, &c->in, &err) != 0)
-        return fail_io(res, RV_E_INPUT_IO, err, "cannot open the input file");
-    c->src.read = file_read;
-    c->src.ctx = c->in;
+    if (p->input_src) {
+        c->src = *p->input_src;
+    } else {
+        if (rv_in_open(p->input_path, &c->in, &err) != 0)
+            return fail_io(res, RV_E_INPUT_IO, err, "cannot open the input file");
+        c->src.read = file_read;
+        c->src.rewind = file_rewind;
+        c->src.ctx = c->in;
+    }
     {
         rv_plan plan;
-        r = rv_analyze(&c->src, c->cfg.encoding[0] ? c->cfg.encoding : NULL, &plan, &err);
+        /* Input that is UTF-8 already (a CLOB with CCSID 1208) is not
+         * analysed: that would be a whole extra pass over the data. */
+        const char *forced = p->input_src && p->input_is_utf8 ? "utf-8"
+                             : c->cfg.encoding[0] ? c->cfg.encoding : NULL;
+        r = rv_analyze(&c->src, forced, &plan, &err);
         if (r == -2) {
             rv_buf_init(&m);
             rv_buf_puts(&m, "config: options.encoding \"");
@@ -477,7 +495,7 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
             res->code = RV_E_CONFIG;
             return RV_E_CONFIG;
         }
-        if (r != 0 || rv_in_rewind(c->in, &err) != 0)
+        if (r != 0 || (c->src.rewind && c->src.rewind(c->src.ctx, &err) != 0))
             return fail_io(res, RV_E_INPUT_IO, err, "cannot read the input file");
         set_detail(res, plan.name, strlen(plan.name));
         memcpy(res->encoding, plan.name, strlen(plan.name) + 1);
@@ -510,7 +528,9 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
     res->delimiter = c->csv.delim;
 
     /* --- outputs --- */
-    if (rv_out_create(p->error_path, NULL, &c->errf, &err) != 0)
+    if (p->error_sink)
+        rv_out_from_sink(p->error_sink, &c->errf);
+    else if (rv_out_create(p->error_path, NULL, &c->errf, &err) != 0)
         return fail_io(res, RV_E_OUTPUT_IO, err, "cannot create the error file");
     if (final_out && rv_out_create(final_out, in_place ? p->input_path : NULL, &c->out, &err) != 0)
         return fail_io(res, RV_E_OUTPUT_IO, err, in_place ? "cannot create a temporary file beside the input file"

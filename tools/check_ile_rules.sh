@@ -16,12 +16,12 @@ for f in $DATA; do
         echo "src/$f: uses a text-interpreting C library function (see src/rv.h)"; status=1
     fi
 done
-for f in io.c msg.c cli.c ile_entry.c; do
+for f in io.c msg.c cli.c ile_entry.c ile_clob.sqlc; do
     if grep -q '^#pragma convert' "src/$f"; then
         echo "src/$f: native module must not use #pragma convert"; status=1
     fi
 done
-if LC_ALL=C grep -nP '[^\x00-\x7F]' src/*.c src/*.h; then
+if LC_ALL=C grep -nP '[^\x00-\x7F]' src/*.c src/*.h src/*.sqlc; then
     echo "non-ASCII characters in source (use \\x escapes)"; status=1
 fi
 [ $status -eq 0 ] && echo "ILE portability rules: ok"

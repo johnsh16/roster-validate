@@ -71,12 +71,40 @@ typedef struct {
     char encoding[48];           /* UTF-8 name of the input encoding         */
 } rv_result;
 
+/* Where input bytes come from: a file, or (ile_clob.sqlc) a CLOB. */
+typedef struct {
+    /* Read up to n bytes. Returns the count, 0 at the end, -1 with *err. */
+    long (*read)(void *ctx, unsigned char *buf, size_t n, int *err);
+    /* Start again from the first byte. 0, or -1 with *err. May be NULL for a
+     * source that is only read once (when the encoding is not detected). */
+    int (*rewind)(void *ctx, int *err);
+    void *ctx;
+} rv_src;
+
+/* Where the error CSV goes instead of a file (ile_clob.sqlc: a CLOB). The
+ * bytes arrive in order through write; then commit (the run succeeded, or
+ * failed only in putting the cleaned file in place: code 31) or abort (any
+ * other failure). If the run fails before it starts on the error CSV (bad
+ * parameters or config), none of the three is called. */
+typedef struct {
+    int (*write)(void *ctx, const char *p, size_t n); /* 0, or an errno value */
+    int (*commit)(void *ctx, int *err);               /* 0, or -1 with *err   */
+    void (*abort)(void *ctx);
+    void *ctx;
+} rv_sink;
+
 typedef struct {
     const char *input_path;   /* native encoding (job CCSID on IBM i)           */
     const char *config_path;
     const char *output_path;  /* NULL or "" = replace the input file;
                                  "*NONE" = errors only: write no cleaned file   */
     const char *error_path;
+    /* Optional, instead of the paths: */
+    rv_src *input_src;        /* read the input from here (input_path unused);
+                                 the output cannot then replace the input      */
+    int input_is_utf8;        /* with input_src: the bytes are UTF-8 already
+                                 (a CLOB with CCSID 1208): no detection pass   */
+    rv_sink *error_sink;      /* write the error CSV here (error_path unused)   */
 } rv_paths;
 
 /* Run the whole validation. Always fills res; returns res->code. */
@@ -155,6 +183,9 @@ void rv_out_write(rv_out *o, const char *p, size_t n); /* errors are sticky */
 int  rv_out_error(rv_out *o);                          /* errno of first error, or 0 */
 int  rv_out_commit(rv_out *o, int *err);               /* frees o; -1 on failure (temp removed) */
 void rv_out_abort(rv_out *o);                          /* frees o, removes temp */
+/* An rv_out that hands its bytes to a sink instead of a file; commit and
+ * abort call the sink's. */
+void rv_out_from_sink(rv_sink *s, rv_out **out);
 
 /* 1 if both paths name the same existing file, else 0. */
 int  rv_same_file(const char *a, const char *b);
@@ -163,11 +194,6 @@ int  rv_path_empty(const char *p);
 int  rv_path_none(const char *p);
 
 /* ---------------------------------------------------------------- decoding (decode.c) */
-
-typedef struct {
-    long (*read)(void *ctx, unsigned char *buf, size_t n, int *err);
-    void *ctx;
-} rv_src;
 
 enum { RV_ENC_UTF8, RV_ENC_UTF16LE, RV_ENC_UTF16BE, RV_ENC_CP1252, RV_ENC_MIXED, RV_ENC_EBCDIC };
 

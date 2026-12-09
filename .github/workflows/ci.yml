@@ -12,6 +12,8 @@ jobs:
         run: make test
       - name: Strict C89 (as old ILE C compilers expect)
         run: gcc -std=c89 -pedantic -Wall -Wextra -Werror -Wdeclaration-after-statement -Wno-long-long -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L -fsyntax-only src/*.c
+      - name: Strict C89, CLOB entry point (src/ile_clob.sqlc with its SQL mocked)
+        run: gcc -std=c89 -pedantic -Wall -Wextra -Werror -Wdeclaration-after-statement -Wno-long-long -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L -Isrc -Itests -fsyntax-only build/ile_clob_mock.c
       - name: Regex against JavaScript
         run: python3 tests/test_regex_diff.py build/test-unit 50000
       - name: Sanitizers
