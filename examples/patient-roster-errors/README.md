@@ -101,5 +101,4 @@ These are from the service as it is, and the expected files follow it:
   cleaned file has `123 Main St Apt 4`.
 - A completely empty line is skipped without being counted in
   `N empty rows skipped`. A line of spaces or of commas is counted. Here 9
-  blank lines are not in the count of 40. docs/CONFIG.md says blank lines are
-  counted.
+  blank lines are not in the count of 40, as docs/CONFIG.md describes.
