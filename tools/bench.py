@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Benchmark roster-validate on generated rosters.
 
-    python3 tools/bench.py BINARY [ROWS] [REPEATS]
+    python3 tools/bench.py [--errors-only] BINARY [ROWS] [REPEATS]
 
 Generates a roster matching examples/roster-config.json (33 columns, about 5%
 of rows with a bad field and about 2% duplicates) in several encodings, runs
 the binary on each REPEATS times, and prints the best wall time and the
 throughput. The input is deterministic (fixed seed), so runs are comparable
 across builds. Set RV_BENCH_KEEP=DIR to keep the generated files there.
+--errors-only runs with -o *NONE: the error file only, no cleaned file.
 """
 import os
 import random
@@ -98,6 +99,9 @@ def generate(rows, delim=","):
 
 
 def main():
+    errors_only = "--errors-only" in sys.argv
+    if errors_only:
+        sys.argv.remove("--errors-only")
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(2)
@@ -125,7 +129,7 @@ def main():
             for _ in range(repeats):
                 t = time.perf_counter()
                 p = subprocess.run([binary, "-c", CONFIG, "-e", os.path.join(work, name + ".err.csv"),
-                                    "-o", os.path.join(work, name + ".out.csv"), src],
+                                    "-o", "*NONE" if errors_only else os.path.join(work, name + ".out.csv"), src],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 dt = time.perf_counter() - t
                 if p.returncode not in (0, 1):

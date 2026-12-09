@@ -475,6 +475,171 @@ class Large(Case):
         print(f"\n  {n} rows in {elapsed:.2f}s", file=sys.stderr)
 
 
+class ErrorsOnly(Case):
+    """-o *NONE: the error file and counts of a full run, and no cleaned file."""
+
+    DATA = ("Member ID,Last Name,DOB,State\n10001,Smith,1980-02-09,oh\n10002,Lee,02/30/1980,IN\n"
+            "10003,O'Brien,1975-12-31,\n10001,Smith,1980-02-09,oh\nx,Kim,1980-01-01,TX\n")
+
+    def test_same_errors_as_full_run(self):
+        rc_full = self.run_rv(self.DATA, extra=["-v"])
+        full_err, full_msg = self.read("errors.csv"), self.stderr
+        os.remove(self.path("out.csv"))
+        rc = self.run_rv(self.DATA, out=False, extra=["-o", "*NONE", "-v"])
+        self.assertEqual(rc, rc_full, self.stderr)
+        self.assertEqual(self.read("errors.csv"), full_err)
+        self.assertEqual(self.stderr.splitlines()[1], full_msg.splitlines()[1])  # the counts
+        self.assertIn("2 to write, 3 dropped", self.stderr)
+        self.assertIn("Errors only: no cleaned file was written.", self.stderr)
+        self.assertFalse(os.path.exists(self.path("out.csv")))
+        self.assertEqual([f for f in os.listdir(self.dir) if f.endswith(".tmp")], [])
+
+    def test_input_is_not_replaced(self):
+        rc = self.run_rv(self.DATA, out=False, extra=["-o", " *none "])
+        self.assertEqual(rc, 1, self.stderr)
+        self.assertEqual(self.read("in.csv"), self.DATA)
+
+    def test_no_rows_to_write(self):
+        rc = self.run_rv("1,Smith,1980-02-09,OH\n", out=False, extra=["-o", "*NONE"])
+        self.assertEqual(rc, 2)
+        self.assertIn("0 to write", self.stderr)
+
+    def test_error_file_still_checked(self):
+        inp = self.write("in.csv", self.DATA)
+        p = subprocess.run([EXE, "-c", self.config(), "-e", inp, "-o", "*NONE", inp], capture_output=True)
+        self.assertEqual(p.returncode, 10)
+        self.assertEqual(self.read("in.csv"), self.DATA)
+
+
+class MemoryInput(Case):
+    """--memory and --clob: the input read through a source callback and the
+    error CSV written through a sink, as the CLOB procedure does."""
+
+    DATA = ErrorsOnly.DATA
+
+    def test_memory_same_as_file(self):
+        for data in (self.DATA, self.DATA.encode("cp1252") + b"10004,M\xfcller,1980-01-01,OH\n"):
+            rc_file = self.run_rv(data)
+            want = self.read("errors.csv"), self.read("out.csv"), self.stderr
+            os.remove(self.path("out.csv"))
+            os.remove(self.path("errors.csv"))
+            rc = self.run_rv(data, extra=["--memory"])
+            self.assertEqual(rc, rc_file, self.stderr)
+            self.assertEqual((self.read("errors.csv"), self.read("out.csv"), self.stderr), want)
+
+    def test_clob_reads_utf8_without_detection(self):
+        rc = self.run_rv(self.DATA, extra=["--clob"])
+        self.assertEqual(rc, 1, self.stderr)
+        self.assertIn("Input: UTF-8,", self.stderr)
+
+    def test_no_file_to_replace(self):
+        rc = self.run_rv(self.DATA, out=False, extra=["--memory"])
+        self.assertEqual(rc, 10)
+        self.assertIn("cannot be replaced", self.stderr)
+        self.assertFalse(os.path.exists(self.path("errors.csv")))
+        self.assertEqual(self.read("in.csv"), self.DATA)
+
+
+class ClobEntry(Case):
+    """src/ile_clob.sqlc, translated by tests/sqlc_mock.py and run against an
+    in-memory LOB mock by tests/clob_driver.c (built by make)."""
+
+    DATA = ErrorsOnly.DATA
+
+    def driver(self, data, output="*NONE", env=None, small=False, cfg=None):
+        inp = self.write("in.csv", data)
+        exe = os.path.join(os.path.dirname(EXE), "clob-driver-small" if small else "clob-driver")
+        if not os.path.exists(exe):
+            self.skipTest("%s not built" % exe)
+        e = dict(os.environ, **(env or {}))
+        p = subprocess.run([exe, self.config(cfg), output, inp, self.path("clob.csv")],
+                           capture_output=True, env=e)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = p.stdout.decode("utf-8").split("\n")
+        self.stats = p.stderr.decode("utf-8")
+        return int(out[0]), out[1], [int(x) for x in out[2:7]], self.read("clob.csv")
+
+    def cli(self, data, output="*NONE"):
+        rc = self.run_rv(data, out=False, extra=["--clob", "-o", output if output != "out" else self.path("out.csv")])
+        return rc, self.stderr.strip(), self.read("errors.csv") if os.path.exists(self.path("errors.csv")) else ""
+
+    def test_same_as_cli(self):
+        for output in ("*NONE", "out"):
+            rc, msg, counts, errs = self.driver(self.DATA, output if output == "*NONE" else self.path("c-out.csv"))
+            crc, cmsg, cerrs = self.cli(self.DATA, output)
+            self.assertEqual((rc, msg, errs), (crc, cmsg, cerrs))
+            self.assertEqual(counts, [5, 2, 3, 1, 5])
+        self.assertEqual(self.read("c-out.csv"), self.read("out.csv"))
+
+    def test_large_error_csv_in_pieces(self):
+        # About 6 MB of errors: more than one 4 MB CONCAT, and several SUBSTRs.
+        rows = "".join("%d,Sm1th,1980-02-%02d,Ohio\n" % (10000 + i % 90000, 1 + i % 28) for i in range(60000))
+        rc, msg, counts, errs = self.driver(rows, env={"MOCK_STATS": "1"})
+        self.assertEqual(rc, 1, msg)
+        self.assertGreater(len(errs), 4 * 1024 * 1024)
+        self.assertRegex(self.stats, r"concat [2-9]")
+        self.cli(rows)
+        self.assertEqual(errs, self.read("errors.csv"))
+
+    def test_empty_output_path_refused(self):
+        rc, msg, counts, errs = self.driver(self.DATA, output="")
+        self.assertEqual(rc, 10)
+        self.assertIn("cannot be replaced", msg)
+        self.assertEqual(errs, "")
+
+    def test_bad_config(self):
+        rc, msg, counts, errs = self.driver(self.DATA, cfg={"columns": []})
+        self.assertEqual(rc, 12)
+        self.assertEqual(errs, "")
+
+    def test_length_fails(self):
+        rc, msg, counts, errs = self.driver(self.DATA, env={"MOCK_FAIL_LENGTH": "1"})
+        self.assertEqual(rc, 20)
+        self.assertEqual(msg, "Cannot read the input CLOB (SQLCODE -423).")
+        self.assertEqual(errs, "")
+
+    def test_read_once(self):
+        # UTF-8 is not analysed: the CLOB is read once, front to back (the
+        # mock fails the run if a SUBSTR goes back or skips ahead).
+        rows = "10001,Smith,1980-02-09,OH\n" * 100000
+        rc, msg, counts, errs = self.driver(rows, env={"MOCK_STATS": "1"})
+        self.assertEqual(rc, 1, msg)
+        self.assertIn("substr %d " % ((len(rows) + 1048575) // 1048576), self.stats)
+
+    def test_character_split_between_pieces(self):
+        # A 2-byte character across the 1 MB SUBSTR boundary, at each offset.
+        cfg = {"columns": [{"sequence": 1, "name": "ID", "regex": "^\\d{5}$", "ifFail": "dropRow"},
+                           {"sequence": 2, "name": "Name", "regex": "^(M\u00fcller)+ *$", "ifFail": "clearColumn"}]}
+        body = "".join("%05d,%s\n" % (10000 + i % 90000, "M\u00fcller" * (1 + i % 3)) for i in range(70000))
+        for pad in range(4):
+            rc, msg, counts, errs = self.driver("99999,M\u00fcller" + " " * pad + "\n" + body, cfg=cfg)
+            self.assertEqual(rc, 0, msg)
+            self.assertEqual(errs, HEADER + "\r\n")
+
+    def test_substr_fails(self):
+        # The first piece, and a piece after the error CSV has started.
+        rows = "10001,Smith,1980-02-09,OH\n" + "10002,Sm1th,1980-02-09,OH\n" * 100000
+        for n in ("1", "2"):
+            rc, msg, counts, errs = self.driver(rows, env={"MOCK_FAIL_SUBSTR": n})
+            self.assertEqual(rc, 20, msg)
+            self.assertIn("(SQLCODE -423)", msg)
+            self.assertEqual(errs, "")
+
+    def test_concat_fails(self):
+        rc, msg, counts, errs = self.driver(self.DATA, env={"MOCK_FAIL_CONCAT": "1"})
+        self.assertEqual(rc, 30, msg)
+        self.assertIn("(SQLCODE -904)", msg)
+        self.assertEqual(errs, "")
+
+    def test_error_csv_too_large_for_a_clob(self):
+        # clob-driver-small allows a 300 KB CLOB.
+        rows = "".join("%d,Sm1th,1980-02-09,Ohio\n" % (10000 + i) for i in range(5000))
+        rc, msg, counts, errs = self.driver(rows, small=True)
+        self.assertEqual(rc, 30, msg)
+        self.assertNotIn("SQLCODE", msg)
+        self.assertEqual(errs, "")
+
+
 if __name__ == "__main__":
     EXE = os.path.abspath(sys.argv.pop(1))
     unittest.main(verbosity=1)

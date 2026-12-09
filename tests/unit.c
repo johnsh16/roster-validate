@@ -406,6 +406,63 @@ static void test_reuse(void)
     }
 }
 
+/* Duplicate fingerprints: many similar distinct rows never collide, and
+ * repeats find the row they repeat. */
+static void test_dedup(void)
+{
+    rv_dedup *d = rv_dedup_new();
+    rv_record r;
+    char a[64], b[64];
+    long i, dups = 0, wrong = 0;
+    const long N = 1000000;
+    rv_record_init(&r);
+    r.off = (size_t *)malloc(2 * sizeof *r.off);
+    r.flen = (size_t *)malloc(2 * sizeof *r.flen);
+    r.cap = 2;
+    for (i = 0; i < N; i++) {
+        size_t n1 = rv_fmt_long(a, i), n2 = rv_fmt_long(b, i % 977);
+        r.n = 0;
+        r.text.len = 0;
+        rv_buf_put(&r.text, a, n1 + 1);
+        rv_buf_put(&r.text, b, n2 + 1);
+        r.off[0] = 0;
+        r.flen[0] = n1;
+        r.off[1] = n1 + 1;
+        r.flen[1] = n2;
+        r.n = 2;
+        if (rv_dedup_check(d, &r, NULL, 0, i + 1))
+            dups++;
+    }
+    CHECK(dups == 0, "%ld collisions among %ld distinct rows", dups, N);
+    for (i = 0; i < N; i += 997) {
+        size_t n1 = rv_fmt_long(a, i), n2 = rv_fmt_long(b, i % 977);
+        r.text.len = 0;
+        rv_buf_put(&r.text, a, n1 + 1);
+        rv_buf_put(&r.text, b, n2 + 1);
+        r.off[1] = n1 + 1;
+        r.flen[0] = n1;
+        r.flen[1] = n2;
+        if (rv_dedup_check(d, &r, NULL, 0, N + i + 1) != i + 1)
+            wrong++;
+    }
+    CHECK(wrong == 0, "%ld repeats not matched to their first row", wrong);
+    /* field boundaries count: ("ab","c") vs ("a","bc"), and ("x") vs ("x","") */
+    r.text.len = 0;
+    rv_buf_put(&r.text, "ab\0c\0a\0bc\0x\0", 13);
+    r.off[0] = 0; r.flen[0] = 2; r.off[1] = 3; r.flen[1] = 1; r.n = 2;
+    CHECK(rv_dedup_check(d, &r, NULL, 0, 7) == 0, "ab|c new");
+    r.off[0] = 5; r.flen[0] = 1; r.off[1] = 7; r.flen[1] = 2;
+    CHECK(rv_dedup_check(d, &r, NULL, 0, 8) == 0, "a|bc is not ab|c");
+    r.off[0] = 10; r.flen[0] = 1; r.n = 1;
+    CHECK(rv_dedup_check(d, &r, NULL, 0, 9) == 0, "x new");
+    r.off[1] = 11; r.flen[1] = 0; r.n = 2;
+    CHECK(rv_dedup_check(d, &r, NULL, 0, 10) == 0, "x| is not x");
+    r.n = 1;
+    CHECK(rv_dedup_check(d, &r, NULL, 0, 11) == 9, "x again");
+    rv_record_free(&r);
+    rv_dedup_free(d);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "re")) {
@@ -417,6 +474,7 @@ int main(int argc, char **argv)
     test_config();
     test_decode();
     test_reuse();
+    test_dedup();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

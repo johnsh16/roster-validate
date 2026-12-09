@@ -13,11 +13,13 @@ Requirements: IBM i 7.3 or later with the ILE C compiler (5770-WDS).
    ibmi/build.sh ROSTERLIB
    ```
 
-This compiles the modules with `CRTCMOD` and creates two programs:
+This compiles the modules with `CRTCMOD`, and the CLOB entry point with
+`CRTSQLCI` (it contains embedded SQL), and creates three programs:
 
 | Object | What it is |
 |---|---|
-| `ROSTERLIB/RSTVALID` | The program behind the SQL procedure. |
+| `ROSTERLIB/RSTVALID` | The program behind `ROSTER_VALIDATE` (IFS files). |
+| `ROSTERLIB/RSTVALCLOB` | The program behind `ROSTER_VALIDATE_CLOB` (CLOB in, error CSV back as a CLOB). |
 | `ROSTERLIB/RSTVALCLI` | A command-line version for testing: `CALL ROSTERLIB/RSTVALCLI PARM('-c' '/cfg.json' '-e' '/err.csv' '-o' '/out.csv' '/in.csv')`. |
 
 The compile options are explained at the top of `ibmi/build.sh`. Listings go
@@ -41,7 +43,7 @@ the return code.
 |---|---|---|---|
 | 1 | `INPUT_PATH` | IN VARCHAR(1024) | The CSV to validate. |
 | 2 | `CONFIG_PATH` | IN VARCHAR(1024) | The JSON config. |
-| 3 | `OUTPUT_PATH` | IN VARCHAR(1024) | Where to write the cleaned rows. `''` replaces the input file. |
+| 3 | `OUTPUT_PATH` | IN VARCHAR(1024) | Where to write the cleaned rows. `''` replaces the input file. `'*NONE'` writes no cleaned file: errors only (see the README). |
 | 4 | `ERROR_PATH` | IN VARCHAR(1024) | Where to write the error CSV. It must not be the input, output or config file. |
 | 5 | `RETURN_CODE` | OUT INTEGER | See below. |
 | 6 | `MESSAGE` | OUT VARCHAR(1024) | Summary, or what went wrong, in the job's CCSID. |
@@ -49,6 +51,30 @@ the return code.
 
 Paths are IFS paths in the job's CCSID. They are trimmed of leading and
 trailing blanks.
+
+### ROSTER_VALIDATE_CLOB
+
+| # | Parameter | Type | |
+|---|---|---|---|
+| 1 | `INPUT_CSV` | IN CLOB(2G) CCSID 1208 AS LOCATOR | The roster. Db2 converts it to UTF-8 on the way in, and it is read as UTF-8; `options.encoding` is ignored. |
+| 2 | `CONFIG_PATH` | IN VARCHAR(1024) | The JSON config. |
+| 3 | `OUTPUT_PATH` | IN VARCHAR(1024) | `'*NONE'` (errors only), or an IFS file for the cleaned rows. `''` is refused with code 10: there is no input file to replace. |
+| 4 | `ERRORS_CSV` | OUT CLOB(2G) CCSID 1208 AS LOCATOR | The error CSV, byte for byte what `ROSTER_VALIDATE` writes to its error file. Empty for codes 10 and above, except 31. |
+| 5–11 | | | As parameters 5–11 of `ROSTER_VALIDATE`. If a LOB operation failed, `MESSAGE` ends with `(SQLCODE n)`. |
+
+How the CLOBs are handled:
+
+- **In.** `LENGTH` once, then `SUBSTR` in 1 MB pieces, front to back, into a
+  host variable. A UTF-8 roster needs no encoding detection, so the CLOB is
+  read exactly once and never copied whole. A failed `SUBSTR` gives code 20.
+- **Out.** The error CSV is collected in a 4 MB buffer, which is appended to
+  the result locator with `CONCAT` each time it fills (at most 512 times for a
+  full 2 GB result; a typical error CSV needs one). An error CSV over 2 GB
+  gives code 30 (`File too large`). A failed `CONCAT` gives code 30 with the
+  SQLCODE. Either way the result is an empty CLOB, never a partial one.
+- **Activation group.** `RSTVALCLOB` runs in `ACTGRP(*CALLER)`, because the
+  result locator must outlive the program. It frees everything it allocates
+  and resets its static storage on every call.
 
 ## Return codes
 
@@ -65,6 +91,11 @@ trailing blanks.
 | 30 | none | The output or error file cannot be created or written (permissions, missing folder, disk full). |
 | 31 | error file only | The error file was written, but the cleaned file could not be renamed into place. |
 | 40 | none | Out of memory. |
+
+With `OUTPUT_PATH = '*NONE'`, "written" means the error file only: codes 0–2
+are returned as for a full run (`ROWS_WRITTEN` counts the rows a full run would
+write), and code 31 cannot occur. For `ROSTER_VALIDATE_CLOB`, "the error file"
+is the `ERRORS_CSV` CLOB.
 
 "None" means that no output or error file is created or changed, and the input
 file is unchanged.
@@ -85,10 +116,15 @@ file is unchanged.
 
 ## Notes for operations
 
-- **Activation group.** The program runs in `ACTGRP(*NEW)`, so every call
-  starts clean and all of its storage is freed when it returns.
+- **Activation group.** `RSTVALID` runs in `ACTGRP(*NEW)`, so every call
+  starts clean and all of its storage is freed when it returns. `RSTVALCLOB`
+  runs in `ACTGRP(*CALLER)` (see above).
 - **Memory.** Memory use is a few hundred KB plus 24 bytes per distinct written
-  row (for duplicate detection), whatever the file size. The modules are
+  row (for duplicate detection), whatever the file size.
+- **Errors first.** A call with `OUTPUT_PATH = '*NONE'` returns once the error
+  file is written, without writing or syncing the cleaned file. The cleaned
+  file can then be produced by a later ordinary call, for example from a
+  batch job submitted with `SBMJOB`, off the caller's critical path. The modules are
   compiled with `TERASPACE(*YES *TSIFC)`, so very large files are not limited
   by the 16 MB single-level-storage allocation limit.
 - **Locks.** If another job has locked the input file, the run fails with
@@ -115,3 +151,24 @@ build:
 3. `Qp0lRenameUnlink`, `O_CCSID`, `fchmod` and `QtqIconvOpen` are used
    through their documented headers (`Qp0lstdi.h`, `fcntl.h`, `sys/stat.h`,
    `qtqiconv.h`).
+4. **The CLOB procedure** (`src/ile_clob.sqlc`). On Linux its C is tested
+   by translating each SQL statement into a call to an in-memory LOB mock
+   (`tests/sqlc_mock.py`, `tests/clob_driver.c`): it gives the same error CSV,
+   counts and message as the command line on every test roster, and the
+   failure paths (`LENGTH`, `SUBSTR` and `CONCAT` failing, an error CSV too
+   large for a CLOB) return the right codes and an empty CLOB. What the mock
+   cannot show, and needs checking on the first build:
+   - that `CRTSQLCI` accepts the `COMPILEOPT` string in `ibmi/build.sh`;
+   - that a locator passed `AS LOCATOR` with `PARAMETER STYLE GENERAL` arrives
+     as a 4-byte value in `argv[1]`, and that one stored in `argv[4]` comes
+     back to the caller;
+   - that the result locator is still valid after the program returns.
+     `ACTGRP(*CALLER)` and `COMMIT(*NONE)` are meant to ensure this. If the
+     caller gets SQLCODE -423 (invalid locator), try compiling with
+     `COMMIT(*CHG)`;
+   - that `SUBSTR` on the CCSID 1208 CLOB counts bytes, not characters. A test
+     with `é` or `ü` near the 1 MB boundary shows it: those rows must not be
+     reported as `not formatted correctly`;
+   - the time `CONCAT` takes for a very large error CSV. If each append copies
+     the whole CLOB so far, a 2 GB result costs about 512 GB of copying. A
+     typical error CSV of a few MB is not affected.

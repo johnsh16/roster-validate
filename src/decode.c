@@ -466,6 +466,7 @@ int rv_decode_buffer(const char *data, size_t len, char **out, size_t *outlen)
     m.n = len;
     m.pos = 0;
     src.read = mem_read;
+    src.rewind = NULL;
     src.ctx = &m;
     if (rv_analyze(&src, NULL, &plan, &err) != 0)
         return -1;

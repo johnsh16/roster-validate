@@ -7,7 +7,8 @@
  *
  *   argv[1]  IN  VARCHAR  input file path (IFS)
  *   argv[2]  IN  VARCHAR  config file path
- *   argv[3]  IN  VARCHAR  output file path ('' = replace the input file)
+ *   argv[3]  IN  VARCHAR  output file path ('' = replace the input file,
+ *                         '*NONE' = errors only: no cleaned file)
  *   argv[4]  IN  VARCHAR  error file path
  *   argv[5]  OUT INTEGER  return code (see rv.h / docs/IBMI.md)
  *   argv[6]  OUT VARCHAR(1024) message
@@ -55,6 +56,7 @@ int main(int argc, char *argv[])
         /* Called with the wrong parameter list: nothing safe to write to. */
         return RV_E_ARGS;
     }
+    memset(&paths, 0, sizeof paths);
     paths.input_path = trim_path(argv[1]);
     paths.config_path = trim_path(argv[2]);
     paths.output_path = trim_path(argv[3]);

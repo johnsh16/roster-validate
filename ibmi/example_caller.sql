@@ -39,3 +39,30 @@ BEGIN
         SIGNAL SQLSTATE '75001' SET MESSAGE_TEXT = V_MSG;
     END CASE;
 END;
+
+-- Example: the roster arrives as a CLOB and the errors go back as a CLOB.
+-- Nothing touches the IFS; the cleaned file is written later (see below).
+
+CREATE OR REPLACE PROCEDURE ROSTERLIB.CHECK_ROSTER (
+    IN  P_ROSTER  CLOB(2G),
+    OUT P_ERRORS  CLOB(2G),
+    OUT P_RC      INTEGER,
+    OUT P_MSG     VARCHAR(1024)
+)
+LANGUAGE SQL
+CONTAINS SQL
+BEGIN
+    DECLARE V_READ     INTEGER DEFAULT 0;
+    DECLARE V_WRITTEN  INTEGER DEFAULT 0;
+    DECLARE V_DROPPED  INTEGER DEFAULT 0;
+    DECLARE V_DUPS     INTEGER DEFAULT 0;
+    DECLARE V_ERRORS   INTEGER DEFAULT 0;
+
+    -- '*NONE': errors only, the fastest call. For a cleaned file pass an IFS
+    -- path instead, now or in a later call (for example from a batch job).
+    CALL ROSTERLIB.ROSTER_VALIDATE_CLOB(P_ROSTER, '/rosters/config/roster.json', '*NONE',
+                                        P_ERRORS, P_RC, P_MSG,
+                                        V_READ, V_WRITTEN, V_DROPPED, V_DUPS, V_ERRORS);
+    -- P_RC 0-2: P_ERRORS holds the error CSV (header only when P_RC = 0).
+    -- P_RC 10 and above: P_ERRORS is empty and P_MSG says why.
+END;

@@ -27,13 +27,38 @@ build/asan/test-unit: $(SRC) tests/unit.c src/rv.h
 	mkdir -p build/asan
 	$(CC) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -Isrc -o $@ $(SRC) tests/unit.c -lm
 
-test: $(BIN) build/test-unit
+# The CLOB entry point (src/ile_clob.sqlc) against an in-memory LOB mock.
+build/ile_clob_mock.c: src/ile_clob.sqlc tests/sqlc_mock.py | build
+	python3 tests/sqlc_mock.py src/ile_clob.sqlc $@
+
+build/clob-driver: $(SRC) build/ile_clob_mock.c tests/clob_driver.c tests/clob_mock.h src/rv.h
+	$(CC) $(CFLAGS) $(WARN) -Isrc -Itests -Dmain=clob_main -c -o build/ile_clob_mock.o build/ile_clob_mock.c
+	$(CC) $(CFLAGS) $(WARN) -Isrc -Itests -o $@ $(SRC) build/ile_clob_mock.o tests/clob_driver.c -lm
+
+# The same, with a 300 KB CLOB limit, to test an error CSV too large to return.
+build/clob-driver-small: $(SRC) build/ile_clob_mock.c tests/clob_driver.c tests/clob_mock.h src/rv.h
+	$(CC) $(CFLAGS) $(WARN) -Isrc -Itests -Dmain=clob_main -DCLOB_MAX=300000L -c -o build/ile_clob_mock_small.o build/ile_clob_mock.c
+	$(CC) $(CFLAGS) $(WARN) -Isrc -Itests -o $@ $(SRC) build/ile_clob_mock_small.o tests/clob_driver.c -lm
+
+test: $(BIN) build/test-unit build/clob-driver build/clob-driver-small
 	./build/test-unit
 	python3 tests/test_cli.py $(BIN)
 	python3 tests/test_regex_diff.py build/test-unit 20000
 	sh tools/check_ile_rules.sh
 
-test-asan: build/asan/roster-validate build/asan/test-unit
+ASAN := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
+
+build/asan/clob-driver: $(SRC) build/ile_clob_mock.c tests/clob_driver.c tests/clob_mock.h src/rv.h
+	mkdir -p build/asan
+	$(CC) $(ASAN) $(WARN) -Isrc -Itests -Dmain=clob_main -c -o build/asan/ile_clob_mock.o build/ile_clob_mock.c
+	$(CC) $(ASAN) $(WARN) -Isrc -Itests -o $@ $(SRC) build/asan/ile_clob_mock.o tests/clob_driver.c -lm
+
+build/asan/clob-driver-small: $(SRC) build/ile_clob_mock.c tests/clob_driver.c tests/clob_mock.h src/rv.h
+	mkdir -p build/asan
+	$(CC) $(ASAN) $(WARN) -Isrc -Itests -Dmain=clob_main -DCLOB_MAX=300000L -c -o build/asan/ile_clob_mock_small.o build/ile_clob_mock.c
+	$(CC) $(ASAN) $(WARN) -Isrc -Itests -o $@ $(SRC) build/asan/ile_clob_mock_small.o tests/clob_driver.c -lm
+
+test-asan: build/asan/roster-validate build/asan/test-unit build/asan/clob-driver build/asan/clob-driver-small
 	./build/asan/test-unit
 	python3 tests/test_cli.py build/asan/roster-validate
 

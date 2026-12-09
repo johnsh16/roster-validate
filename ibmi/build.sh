@@ -4,7 +4,9 @@
 #   ibmi/build.sh LIBRARY            (from the repository folder on the IFS)
 #
 # Run it from QSH (STRQSH) or an SSH/PASE shell. It creates:
-#   LIBRARY/RSTVALID   the program behind the SQL external procedure
+#   LIBRARY/RSTVALID   the program behind ROSTER_VALIDATE (IFS files)
+#   LIBRARY/RSTVALCLOB the program behind ROSTER_VALIDATE_CLOB (CLOB in,
+#                      error CSV back as a CLOB)
 #   LIBRARY/RSTVALCLI  a command-line version, for testing from QSH:
 #                      CALL LIBRARY/RSTVALCLI PARM('-c' '/cfg.json' '-e' '/err.csv' '/in.csv')
 # and leaves compile listings in the spool (OUTPUT(*PRINT)).
@@ -24,7 +26,7 @@ SRC="$HERE/src"
 
 # The sources are plain ASCII; make sure the IFS knows it, whatever tool
 # copied them here.
-for f in "$SRC"/*.c "$SRC"/*.h; do
+for f in "$SRC"/*.c "$SRC"/*.h "$SRC"/*.sqlc; do
     setccsid 819 "$f"
 done
 
@@ -50,13 +52,25 @@ cmod RVMSG     msg.c
 cmod RVENTRY   ile_entry.c
 cmod RVCLI     cli.c
 
+# The CLOB entry point has embedded SQL: the SQL precompiler turns it into C
+# and compiles that with the same options (COMPILEOPT). COMMIT(*NONE): it
+# only reads and builds LOBs, it changes no table.
+echo "CRTSQLCI $LIB/RVCLOB <- ile_clob.sqlc"
+system "CRTSQLCI OBJ($LIB/RVCLOB) SRCSTMF('$SRC/ile_clob.sqlc') OBJTYPE(*MODULE) COMMIT(*NONE) DBGVIEW(*SOURCE) OUTPUT(*PRINT) COMPILEOPT('SYSIFCOPT(*IFS64IO) TERASPACE(*YES *TSIFC) OPTIMIZE(30) INCDIR(''$SRC'')')"
+
 CORE="$LIB/RVUTIL $LIB/RVIO $LIB/RVTABLES $LIB/RVDECODE $LIB/RVCSV $LIB/RVREGEX $LIB/RVJSON $LIB/RVXFORM $LIB/RVCONFIG $LIB/RVDEDUP $LIB/RVVALID $LIB/RVMSG"
 
 # ACTGRP(*NEW): every call starts clean and all storage is released when it
 # returns, even after an unexpected failure.
 echo "CRTPGM $LIB/RSTVALID"
 system "CRTPGM PGM($LIB/RSTVALID) MODULE($LIB/RVENTRY $CORE) ENTMOD($LIB/RVENTRY) ACTGRP(*NEW) TEXT('Roster CSV validation (SQL external procedure)') REPLACE(*YES)"
+# ACTGRP(*CALLER) for the CLOB program: the error CLOB goes back as a
+# locator, and a locator is freed when the activation group that made it
+# ends, so it must be made in the caller's. The program frees everything
+# it allocates, and resets its static storage on every call.
+echo "CRTPGM $LIB/RSTVALCLOB"
+system "CRTPGM PGM($LIB/RSTVALCLOB) MODULE($LIB/RVCLOB $CORE) ENTMOD($LIB/RVCLOB) ACTGRP(*CALLER) TEXT('Roster CSV validation, CLOB in and out (SQL external procedure)') REPLACE(*YES)"
 echo "CRTPGM $LIB/RSTVALCLI"
 system "CRTPGM PGM($LIB/RSTVALCLI) MODULE($LIB/RVCLI $CORE) ENTMOD($LIB/RVCLI) ACTGRP(*NEW) TEXT('Roster CSV validation (command line)') REPLACE(*YES)"
 
-echo "Built $LIB/RSTVALID and $LIB/RSTVALCLI. Register the procedure with ibmi/create_procedure.sql."
+echo "Built $LIB/RSTVALID, $LIB/RSTVALCLOB and $LIB/RSTVALCLI. Register the procedures with ibmi/create_procedure.sql."

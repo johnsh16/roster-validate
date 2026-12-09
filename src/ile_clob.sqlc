@@ -1,0 +1,270 @@
+/*
+ * IBM i entry point for ROSTER_VALIDATE_CLOB (ibmi/create_procedure.sql):
+ * the roster arrives as a CLOB and the error CSV goes back as a CLOB, so
+ * nothing is written to the IFS unless a cleaned file is asked for.
+ * Native module, embedded SQL (CRTSQLCI).
+ *
+ * PARAMETER STYLE GENERAL, LANGUAGE C: one pointer per parameter in
+ * argv[1..]. A LOB passed AS LOCATOR arrives as a 4-byte locator.
+ *
+ *   argv[1]  IN  CLOB(2G) CCSID 1208 AS LOCATOR  the roster CSV
+ *   argv[2]  IN  VARCHAR  config file path
+ *   argv[3]  IN  VARCHAR  output file path ('*NONE' = errors only: no
+ *                         cleaned file; '' is refused, there is no input
+ *                         file to replace)
+ *   argv[4]  OUT CLOB(2G) CCSID 1208 AS LOCATOR  the error CSV
+ *                         (empty if the run failed before writing it)
+ *   argv[5]  OUT INTEGER  return code (see rv.h / docs/IBMI.md)
+ *   argv[6]  OUT VARCHAR(1024) message
+ *   argv[7]  OUT INTEGER  rows read
+ *   argv[8]  OUT INTEGER  rows written
+ *   argv[9]  OUT INTEGER  rows dropped (including duplicates)
+ *   argv[10] OUT INTEGER  duplicates
+ *   argv[11] OUT INTEGER  errors logged
+ *
+ * The parameter is declared CCSID 1208, so Db2 converts whatever the caller
+ * passes to UTF-8 before the call, and the input is read as UTF-8 with no
+ * detection (rv_paths.input_is_utf8). SUBSTR on a CLOB counts bytes, so the
+ * input is read in byte-exact pieces; a piece may end inside a character,
+ * which the decoder handles as it does for a file read.
+ *
+ * The error CSV is collected in a buffer of ERR_PIECE bytes, which is added
+ * to the result locator with CONCAT each time it fills. Large pieces keep
+ * the number of CONCATs small (at most 512 for a full 2 GB result); 4 MB
+ * keeps the program's static storage well under the 16 MB single-level
+ * store limit.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include "rv.h"
+
+#define MSG_MAX 1024
+#define NPARMS 11
+#define IN_PIECE 1048576L       /* bytes read from the input per SUBSTR */
+#define ERR_PIECE 4194304L      /* bytes added to the error CLOB per CONCAT */
+#ifndef CLOB_MAX
+#define CLOB_MAX 2147483647L  /* largest CLOB (tests build with less) */
+#endif
+
+EXEC SQL INCLUDE SQLCA;
+
+EXEC SQL BEGIN DECLARE SECTION;
+static SQL TYPE IS CLOB_LOCATOR in_loc;
+static SQL TYPE IS CLOB_LOCATOR err_loc;
+static SQL TYPE IS CLOB(1M) in_piece;
+static SQL TYPE IS CLOB(4M) err_piece;
+static long in_pos;
+static long in_want;
+static long in_len;
+EXEC SQL END DECLARE SECTION;
+
+EXEC SQL DECLARE :in_piece VARIABLE CCSID 1208;
+EXEC SQL DECLARE :err_piece VARIABLE CCSID 1208;
+
+/* The input, read front to back in pieces of up to IN_PIECE bytes. */
+typedef struct {
+    long next;        /* next byte of the CLOB to fetch (1-based) */
+    size_t have, at;  /* bytes in in_piece.data, and how many are used */
+} clob_in;
+
+/* The error CSV. */
+typedef struct {
+    long total;       /* bytes added to err_loc so far */
+    int failed;       /* the result was abandoned */
+} clob_err;
+
+static long first_sqlcode;   /* first SQL failure, for the message */
+
+static int sql_failed(void)
+{
+    if (SQLCODE < 0) {
+        if (!first_sqlcode)
+            first_sqlcode = SQLCODE;
+        return 1;
+    }
+    return 0;
+}
+
+static long in_read(void *ctx, unsigned char *buf, size_t n, int *err)
+{
+    clob_in *s = (clob_in *)ctx;
+    size_t k;
+    if (s->at == s->have) {
+        if (s->next > in_len)
+            return 0;
+        in_pos = s->next;
+        in_want = in_len - s->next + 1;
+        if (in_want > IN_PIECE)
+            in_want = IN_PIECE;
+        EXEC SQL SET :in_piece = SUBSTR(:in_loc, :in_pos, :in_want);
+        if (sql_failed() || in_piece.length == 0) {
+            *err = EIO;
+            return -1;
+        }
+        s->next += (long)in_piece.length;
+        s->have = in_piece.length;
+        s->at = 0;
+    }
+    k = s->have - s->at;
+    if (k > n)
+        k = n;
+    memcpy(buf, in_piece.data + s->at, k);
+    s->at += k;
+    return (long)k;
+}
+
+static int in_rewind(void *ctx, int *err)
+{
+    clob_in *s = (clob_in *)ctx;
+    (void)err;
+    s->next = 1;
+    s->have = s->at = 0;
+    return 0;
+}
+
+static int err_empty(void)
+{
+    EXEC SQL SET :err_loc = CAST('' AS CLOB(2G) CCSID 1208);
+    return sql_failed() ? -1 : 0;
+}
+
+/* Add err_piece to the result. */
+static int err_flush(clob_err *e)
+{
+    if (!err_piece.length)
+        return 0;
+    if (err_piece.length > (unsigned long)(CLOB_MAX - e->total))
+        return EFBIG;   /* the error CSV would not fit in a CLOB */
+    EXEC SQL SET :err_loc = :err_loc CONCAT :err_piece;
+    if (sql_failed())
+        return EIO;
+    e->total += (long)err_piece.length;
+    err_piece.length = 0;
+    return 0;
+}
+
+static int err_write(void *ctx, const char *p, size_t n)
+{
+    clob_err *e = (clob_err *)ctx;
+    size_t k;
+    int rc;
+    while (n) {
+        if (err_piece.length == (unsigned long)ERR_PIECE && (rc = err_flush(e)) != 0)
+            return rc;
+        k = (size_t)ERR_PIECE - err_piece.length;
+        if (k > n)
+            k = n;
+        memcpy(err_piece.data + err_piece.length, p, k);
+        err_piece.length += k;
+        p += k;
+        n -= k;
+    }
+    return 0;
+}
+
+static int err_commit(void *ctx, int *err)
+{
+    int rc = err_flush((clob_err *)ctx);
+    if (rc) {
+        *err = rc;
+        ((clob_err *)ctx)->failed = 1;
+        return -1;
+    }
+    return 0;
+}
+
+static void err_abort(void *ctx)
+{
+    ((clob_err *)ctx)->failed = 1;
+}
+
+static char *trim_path(char *s)
+{
+    size_t n;
+    if (!s)
+        return s;
+    while (*s == ' ')
+        s++;
+    n = strlen(s);
+    while (n && s[n - 1] == ' ')
+        s[--n] = 0;
+    return s;
+}
+
+static void set_int(char *p, long v)
+{
+    int i = (int)v;
+    if (p)
+        memcpy(p, &i, sizeof i);
+}
+
+int main(int argc, char *argv[])
+{
+    rv_paths paths;
+    rv_result res;
+    rv_src src;
+    rv_sink sink;
+    clob_in in;
+    clob_err errs;
+    char msg[RV_DETAIL_MAX + 256];
+    size_t n;
+
+    if (argc < NPARMS + 1)
+        return RV_E_ARGS;   /* wrong parameter list: nothing safe to write */
+
+    first_sqlcode = 0;
+    memset(&paths, 0, sizeof paths);
+    memset(&in, 0, sizeof in);
+    memset(&errs, 0, sizeof errs);
+    in.next = 1;
+    err_piece.length = 0;
+    memcpy(&in_loc, argv[1], sizeof in_loc);
+
+    src.read = in_read;
+    src.rewind = in_rewind;
+    src.ctx = &in;
+    sink.write = err_write;
+    sink.commit = err_commit;
+    sink.abort = err_abort;
+    sink.ctx = &errs;
+
+    paths.input_src = &src;
+    paths.input_is_utf8 = 1;
+    paths.config_path = trim_path(argv[2]);
+    paths.output_path = trim_path(argv[3]);
+    paths.error_sink = &sink;
+
+    /* The error CLOB starts empty, so the caller gets a valid locator
+       whatever happens next. */
+    if (err_empty() == 0) {
+        EXEC SQL SET :in_len = LENGTH(:in_loc);
+        sql_failed();
+    }
+    if (first_sqlcode) {
+        memset(&res, 0, sizeof res);
+        res.code = RV_E_INPUT_IO;
+        sprintf(msg, "Cannot read the input CLOB (SQLCODE %ld).", first_sqlcode);
+    } else {
+        rv_run(&paths, &res);
+        rv_message(&res, msg, sizeof msg);
+        if (errs.failed)
+            err_empty();    /* no partial error CSV */
+        if (first_sqlcode && strlen(msg) + 32 < sizeof msg)
+            sprintf(msg + strlen(msg), " (SQLCODE %ld)", first_sqlcode);
+    }
+
+    memcpy(argv[4], &err_loc, sizeof err_loc);
+    set_int(argv[5], res.code);
+    n = strlen(msg);
+    if (n > MSG_MAX)
+        n = MSG_MAX;
+    memcpy(argv[6], msg, n);
+    argv[6][n] = 0;
+    set_int(argv[7], res.rows_read);
+    set_int(argv[8], res.rows_written);
+    set_int(argv[9], res.rows_dropped);
+    set_int(argv[10], res.duplicates);
+    set_int(argv[11], res.errors_logged);
+    return 0;
+}
