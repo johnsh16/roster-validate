@@ -88,8 +88,10 @@ CALL ROSTERLIB.ROSTER_VALIDATE_CLOB(:ROSTER, '/rosters/config/roster.json', '*NO
 ```
 
 Both CLOBs can be up to 2 GB. The roster is passed by locator and read in
-1 MB pieces, so it is never copied whole. Db2 converts it to UTF-8 on the way
-in, so `options.encoding` does not apply. The output path is `'*NONE'` (errors
+1 MB pieces, so it is never copied whole. Each piece is converted from the
+CLOB's CCSID to UTF-8 as it is read, so `options.encoding` does not apply. Any
+single-byte CCSID and UTF-8 (1208) work; mixed double-byte CCSIDs are not
+supported. The output path is `'*NONE'` (errors
 only) or an IFS file; `''` is refused (return code 10), because there is no
 input file to replace. Return codes and counts are as for `ROSTER_VALIDATE`.
 For codes 10 and above, except 31, `ERRORS` is an empty CLOB.

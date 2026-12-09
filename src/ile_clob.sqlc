@@ -7,12 +7,12 @@
  * PARAMETER STYLE GENERAL, LANGUAGE C: one pointer per parameter in
  * argv[1..]. A LOB passed AS LOCATOR arrives as a 4-byte locator.
  *
- *   argv[1]  IN  CLOB(2G) CCSID 1208 AS LOCATOR  the roster CSV
+ *   argv[1]  IN  CLOB AS LOCATOR  the roster CSV, in the caller's CCSID
  *   argv[2]  IN  VARCHAR  config file path
  *   argv[3]  IN  VARCHAR  output file path ('*NONE' = errors only: no
  *                         cleaned file; '' is refused, there is no input
  *                         file to replace)
- *   argv[4]  OUT CLOB(2G) CCSID 1208 AS LOCATOR  the error CSV
+ *   argv[4]  OUT CLOB AS LOCATOR  the error CSV, CCSID 1208
  *                         (empty if the run failed before writing it)
  *   argv[5]  OUT INTEGER  return code (see rv.h / docs/IBMI.md)
  *   argv[6]  OUT VARCHAR(1024) message
@@ -22,17 +22,25 @@
  *   argv[10] OUT INTEGER  duplicates
  *   argv[11] OUT INTEGER  errors logged
  *
- * The parameter is declared CCSID 1208, so Db2 converts whatever the caller
- * passes to UTF-8 before the call, and the input is read as UTF-8 with no
- * detection (rv_paths.input_is_utf8). SUBSTR on a CLOB counts bytes, so the
- * input is read in byte-exact pieces; a piece may end inside a character,
- * which the decoder handles as it does for a file read.
+ * Db2 does not allow a length or CCSID on a LOB parameter passed AS LOCATOR
+ * (SQL0441), so the roster keeps the caller's CCSID. Each piece is converted
+ * to UTF-8 as it is fetched, because the host variable is declared CCSID
+ * 1208, and the input is read as UTF-8 with no detection
+ * (rv_paths.input_is_utf8). SUBSTR positions and LENGTH count bytes of the
+ * roster in its own CCSID, so the read position advances by the bytes asked
+ * for, not by the (possibly longer) converted piece: converting to UTF-8 can
+ * turn one byte into up to three, hence the 3 MB host variable for 1 MB
+ * pieces. A UTF-8 roster is not converted, and a piece may end inside a
+ * character, which the decoder handles as it does for a file read. A
+ * single-byte CCSID (37, 1140, 1252, 819, ...) has no characters to split;
+ * a mixed double-byte CCSID could be split mid-character and is not
+ * supported.
  *
  * The error CSV is collected in a buffer of ERR_PIECE bytes, which is added
  * to the result locator with CONCAT each time it fills. Large pieces keep
  * the number of CONCATs small (at most 512 for a full 2 GB result); 4 MB
  * keeps the program's static storage well under the 16 MB single-level
- * store limit.
+ * store limit (with the 3 MB input piece, 7 MB in all).
  */
 #include <stdio.h>
 #include <string.h>
@@ -41,7 +49,7 @@
 
 #define MSG_MAX 1024
 #define NPARMS 11
-#define IN_PIECE 1048576L       /* bytes read from the input per SUBSTR */
+#define IN_PIECE 1048576L       /* roster bytes read per SUBSTR */
 #define ERR_PIECE 4194304L      /* bytes added to the error CLOB per CONCAT */
 #ifndef CLOB_MAX
 #define CLOB_MAX 2147483647L  /* largest CLOB (tests build with less) */
@@ -52,7 +60,7 @@ EXEC SQL INCLUDE SQLCA;
 EXEC SQL BEGIN DECLARE SECTION;
 static SQL TYPE IS CLOB_LOCATOR in_loc;
 static SQL TYPE IS CLOB_LOCATOR err_loc;
-static SQL TYPE IS CLOB(1M) in_piece;
+static SQL TYPE IS CLOB(3M) in_piece;   /* IN_PIECE bytes, as UTF-8 */
 static SQL TYPE IS CLOB(4M) err_piece;
 static long in_pos;
 static long in_want;
@@ -65,7 +73,7 @@ EXEC SQL DECLARE :err_piece VARIABLE CCSID 1208;
 /* The input, read front to back in pieces of up to IN_PIECE bytes. */
 typedef struct {
     long next;        /* next byte of the CLOB to fetch (1-based) */
-    size_t have, at;  /* bytes in in_piece.data, and how many are used */
+    size_t have, at;  /* UTF-8 bytes in in_piece.data, and how many are used */
 } clob_in;
 
 /* The error CSV. */
@@ -102,7 +110,7 @@ static long in_read(void *ctx, unsigned char *buf, size_t n, int *err)
             *err = EIO;
             return -1;
         }
-        s->next += (long)in_piece.length;
+        s->next += in_want;   /* roster bytes, whatever the UTF-8 length */
         s->have = in_piece.length;
         s->at = 0;
     }

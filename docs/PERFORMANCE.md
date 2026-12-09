@@ -177,7 +177,7 @@ as a CLOB (up to 2 GB each), so the caller no longer writes the CLOB to the
 IFS, and reads the error file back from it. The core reads its input through
 a source callback (`rv_src`) and writes the error CSV through a sink
 (`rv_sink`); the file paths are unchanged and use the same code. The CLOB
-input is UTF-8 (Db2 converts it), so it is not analysed for its encoding and
+input is UTF-8 once fetched (Db2 converts each piece), so it is not analysed for its encoding and
 is read exactly once, in 1 MB `SUBSTR` pieces. A file is read twice: once to
 detect the encoding and once to validate it. The error CSV is added to the
 result 4 MB at a time.
