@@ -203,14 +203,27 @@ class Shapes(Case):
         self.assertEqual([r[0] for r in self.rows()], ["10001", "10002"])
 
     def test_wrong_field_count(self):
-        rc = self.run_rv("10001,Smith,1980-02-09,OH\n10002,Lee,1980-02-09\n10003,Kim,1980-02-09,OH,extra\n"
+        rc = self.run_rv("10001,Smith,1980-02-09,OH\n10002,Lee,1980-02-09,OH,extra\n"
                          "10004,Park,1980-02-09,OH,,\n")
         self.assertEqual(rc, 1)
         self.assertEqual([r[0] for r in self.rows()], ["10001", "10004"])  # trailing empty fields are fine
         self.assertEqual(self.errors(), [
-            ["2", "", "", "Row has 3 fields; expected 4", "Patient not uploaded"],
-            ["3", "", "", "Row has 5 fields; expected 4", "Patient not uploaded"],
+            ["2", "", "", "Row has 5 fields; expected 4", "Patient not uploaded"],
         ])
+
+    def test_short_rows_padded(self):
+        # Missing fields at the end of a row are empty, and checked as empty fields.
+        rc = self.run_rv("10001,Smith,1980-02-09,OH\n10002,Lee,1980-02-09\n10003\n")
+        self.assertEqual(rc, 1, self.stderr)
+        self.assertEqual(self.rows(), [["10001", "Smith", "1980-02-09", "OH"],
+                                       ["10002", "Lee", "1980-02-09", ""],
+                                       ["10003", "", "", ""]])
+        self.assertEqual(self.errors(), [["3", "2", "", "Last Name not formatted correctly",
+                                          "Field cleared and uploaded"]])
+        # Every row short: still a fit.
+        rc = self.run_rv("10002,Lee,1980-02-09\n10003,Kim,1980-02-09\n")
+        self.assertEqual(rc, 0, self.stderr)
+        self.assertEqual(self.rows()[1], ["10003", "Kim", "1980-02-09", ""])
 
     def test_unterminated_quote(self):
         rc = self.run_rv('10001,Smith,1980-02-09,OH\n10002,"Lee,1980-02-09,OH\n10003,Kim,1980-02-09,OH\n')
@@ -367,10 +380,10 @@ class Files(Case):
         self.assertEqual(p.returncode, 10)
 
     def test_wrong_file(self):
-        rc = self.run_rv("a,b\nc,d\ne,f\n")
+        rc = self.run_rv("a,b,c,d,e,f\ng,h,i,j,k,l\n")
         self.assertEqual(rc, 21)
-        self.assertIn("no row has the 4 fields", self.stderr)
-        self.assert_untouched("a,b\nc,d\ne,f\n")
+        self.assertIn("no row fits the 4 fields", self.stderr)
+        self.assert_untouched("a,b,c,d,e,f\ng,h,i,j,k,l\n")
 
     def test_single_column_file(self):
         rc = self.run_rv("abc\ndef\n")

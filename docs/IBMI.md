@@ -103,7 +103,7 @@ How the CLOBs are handled:
 | 11 | none | The config file cannot be read. `MESSAGE` gives the system reason. |
 | 12 | none | The config is invalid. `MESSAGE` names the column and the problem, or gives the JSON line number. |
 | 20 | none | The input cannot be opened or read. |
-| 21 | none | The input does not fit the schema: no delimiter could be found, or no row has the expected number of fields (the wrong file, or the wrong delimiter). |
+| 21 | none | The input does not fit the schema: no delimiter could be found, or no row fits the expected number of fields: every row has too many, or just one (the wrong file, or the wrong delimiter). |
 | 30 | none | The output or error file cannot be created or written (permissions, missing folder, disk full). |
 | 31 | error file only | The error file was written, but the cleaned file could not be renamed into place. |
 | 40 | none | Out of memory. |
