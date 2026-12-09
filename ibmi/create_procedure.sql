@@ -27,15 +27,17 @@ CREATE OR REPLACE PROCEDURE ROSTERLIB.ROSTER_VALIDATE (
 
 -- The same validation with the roster passed as a CLOB and the error CSV
 -- returned as a CLOB: no IFS files, unless a cleaned file is asked for.
--- The roster is converted to UTF-8 (CCSID 1208) by Db2 on the way in, and
--- read as UTF-8; options.encoding in the config is ignored.
+-- The roster can be in any single-byte CCSID or in UTF-8 (1208): it is
+-- converted to UTF-8 as it is read, and options.encoding in the config is
+-- ignored. Db2 does not allow a length or CCSID on a LOB passed AS LOCATOR
+-- (SQL0441); both CLOBs can still be up to 2 GB.
 CREATE OR REPLACE PROCEDURE ROSTERLIB.ROSTER_VALIDATE_CLOB (
-    IN  INPUT_CSV      CLOB(2G) CCSID 1208 AS LOCATOR,  -- the roster
+    IN  INPUT_CSV      CLOB AS LOCATOR,  -- the roster
     IN  CONFIG_PATH    VARCHAR(1024),  -- IFS path of the JSON config
     IN  OUTPUT_PATH    VARCHAR(1024),  -- cleaned CSV on the IFS, or
                                        -- '*NONE' = errors only (fastest);
                                        -- '' is refused: there is no input file
-    OUT ERRORS_CSV     CLOB(2G) CCSID 1208 AS LOCATOR,  -- row,column,value,error,outcome
+    OUT ERRORS_CSV     CLOB AS LOCATOR,  -- row,column,value,error,outcome (CCSID 1208)
                                        -- (empty when RETURN_CODE is 10 or more,
                                        --  except 31)
     OUT RETURN_CODE    INTEGER,        -- as for ROSTER_VALIDATE

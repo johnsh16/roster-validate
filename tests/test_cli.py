@@ -616,6 +616,22 @@ class ClobEntry(Case):
             self.assertEqual(rc, 0, msg)
             self.assertEqual(errs, HEADER + "\r\n")
 
+    def test_single_byte_ccsid(self):
+        # A Windows-1252 CLOB: Db2 converts each 1 MB piece to UTF-8, which is
+        # longer (\u00e9 is 2 bytes, \u20ac 3), and the read position must
+        # still advance by the CLOB's own bytes.
+        rows = "".join("%05d,M\u00fcller \u20ac,1980-02-%02d,%s\n" % (10000 + i % 90000, 1 + i % 28, "OH" if i % 7 else "Ohio")
+                       for i in range(100000))
+        data = rows.encode("cp1252")
+        self.assertGreater(len(data), 2 * 1048576)
+        rc, msg, counts, errs = self.driver(data, env={"MOCK_CCSID": "1252", "MOCK_STATS": "1"})
+        self.assertRegex(self.stats, r"substr [3-9]")
+        rc_file = self.run_rv(data, out=False, extra=["-o", "*NONE"])
+        self.assertEqual(rc, rc_file, msg)
+        self.assertEqual(errs, self.read("errors.csv"))
+        self.assertEqual(msg.split(" Input:")[0], self.stderr.strip().split(" Input:")[0])
+        self.assertIn("Input: Windows-1252", self.stderr)
+
     def test_substr_fails(self):
         # The first piece, and a piece after the error CSV has started.
         rows = "10001,Smith,1980-02-09,OH\n" + "10002,Sm1th,1980-02-09,OH\n" * 100000

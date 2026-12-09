@@ -56,17 +56,20 @@ trailing blanks.
 
 | # | Parameter | Type | |
 |---|---|---|---|
-| 1 | `INPUT_CSV` | IN CLOB(2G) CCSID 1208 AS LOCATOR | The roster. Db2 converts it to UTF-8 on the way in, and it is read as UTF-8; `options.encoding` is ignored. |
+| 1 | `INPUT_CSV` | IN CLOB AS LOCATOR | The roster, up to 2 GB, in the caller's CCSID: any single-byte CCSID or UTF-8 (1208). It is converted to UTF-8 as it is read; `options.encoding` is ignored. Mixed double-byte CCSIDs are not supported. |
 | 2 | `CONFIG_PATH` | IN VARCHAR(1024) | The JSON config. |
 | 3 | `OUTPUT_PATH` | IN VARCHAR(1024) | `'*NONE'` (errors only), or an IFS file for the cleaned rows. `''` is refused with code 10: there is no input file to replace. |
-| 4 | `ERRORS_CSV` | OUT CLOB(2G) CCSID 1208 AS LOCATOR | The error CSV, byte for byte what `ROSTER_VALIDATE` writes to its error file. Empty for codes 10 and above, except 31. |
+| 4 | `ERRORS_CSV` | OUT CLOB AS LOCATOR | The error CSV (CCSID 1208, up to 2 GB), byte for byte what `ROSTER_VALIDATE` writes to its error file. Empty for codes 10 and above, except 31. |
 | 5–11 | | | As parameters 5–11 of `ROSTER_VALIDATE`. If a LOB operation failed, `MESSAGE` ends with `(SQLCODE n)`. |
 
 How the CLOBs are handled:
 
 - **In.** `LENGTH` once, then `SUBSTR` in 1 MB pieces, front to back, into a
-  host variable. A UTF-8 roster needs no encoding detection, so the CLOB is
-  read exactly once and never copied whole. A failed `SUBSTR` gives code 20.
+  3 MB host variable declared CCSID 1208, so Db2 converts each piece to UTF-8
+  (one byte can become up to three). The read position advances by the bytes
+  of the roster asked for, not by the converted length. Being UTF-8 once
+  fetched, the roster needs no encoding detection, so the CLOB is read exactly
+  once and never copied whole. A failed `SUBSTR` gives code 20.
 - **Out.** The error CSV is collected in a 4 MB buffer, which is appended to
   the result locator with `CONCAT` each time it fills (at most 512 times for a
   full 2 GB result; a typical error CSV needs one). An error CSV over 2 GB
@@ -166,8 +169,12 @@ build:
      `ACTGRP(*CALLER)` and `COMMIT(*NONE)` are meant to ensure this. If the
      caller gets SQLCODE -423 (invalid locator), try compiling with
      `COMMIT(*CHG)`;
-   - that `SUBSTR` on the CCSID 1208 CLOB counts bytes, not characters. A test
-     with `é` or `ü` near the 1 MB boundary shows it: those rows must not be
+   - the procedure registers: `AS LOCATOR` takes a bare `CLOB`, with no
+     length or CCSID (SQL0441 otherwise);
+   - that `SUBSTR` and `LENGTH` count bytes, not characters, for a UTF-8 CLOB,
+     and that a piece converted from a single-byte CCSID comes back whole in
+     the 3 MB host variable. A test with `é` or `ü` near the 1 MB boundary, in
+     a UTF-8 CLOB and in a CCSID 37 CLOB, shows it: those rows must not be
      reported as `not formatted correctly`;
    - the time `CONCAT` takes for a very large error CSV. If each append copies
      the whole CLOB so far, a 2 GB result costs about 512 GB of copying. A

@@ -18,7 +18,7 @@ STATEMENTS = [
     (r"END DECLARE SECTION", ""),
     (r"DECLARE :(\w+) VARIABLE CCSID 1208", ""),
     (r"SET :(\w+) = SUBSTR\(:(\w+), :(\w+), :(\w+)\)",
-     r"mock_substr(\2, \3, \4, &\1.length, \1.data);"),
+     r"mock_substr(\2, \3, \4, &\1.length, \1.data, sizeof \1.data);"),
     (r"SET :(\w+) = LENGTH\(:(\w+)\)", r"\1 = mock_length(\2);"),
     (r"SET :(\w+) = CAST\('' AS CLOB\(2G\) CCSID 1208\)", r"mock_empty(&\1);"),
     (r"SET :(\w+) = :\1 CONCAT :(\w+)", r"mock_concat(&\1, \2.data, \2.length);"),

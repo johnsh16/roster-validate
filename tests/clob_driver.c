@@ -13,6 +13,10 @@
  *   MOCK_FAIL_SUBSTR=N   the Nth SUBSTR fails
  *   MOCK_FAIL_CONCAT=N   the Nth CONCAT fails
  *   MOCK_STATS=1         print SUBSTR and CONCAT counts to stderr
+ *
+ *   MOCK_CCSID=1252      the input LOB is Windows-1252: SUBSTR converts each
+ *                        piece to UTF-8, as Db2 does for a host variable
+ *                        declared CCSID 1208 (positions count source bytes)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +29,39 @@ static struct { char *p; unsigned long n; int live; } lobs[MAX_LOBS];
 static unsigned long nlobs = 1;  /* locator 0 is never valid */
 static long n_substr, n_concat, fail_substr, fail_concat, fail_length;
 static long next_pos = 1;
+static long ccsid;
+
+/* Windows-1252 0x80-0x9F; the rest is Latin-1. 0 = undefined (U+FFFD). */
+static const unsigned short cp1252_hi[32] = {
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
+};
+
+static unsigned long to_utf8(const unsigned char *p, unsigned long n, char *out, unsigned long cap)
+{
+    unsigned long i, k = 0;
+    unsigned c;
+    for (i = 0; i < n; i++) {
+        c = p[i];
+        if (c >= 0x80 && c < 0xA0)
+            c = cp1252_hi[c - 0x80] ? cp1252_hi[c - 0x80] : 0xFFFD;
+        if (k + 3 > cap) {
+            fprintf(stderr, "mock: converted piece does not fit the %lu-byte host variable\n", cap);
+            exit(99);
+        }
+        if (c < 0x80) {
+            out[k++] = (char)c;
+        } else if (c < 0x800) {
+            out[k++] = (char)(0xC0 | (c >> 6));
+            out[k++] = (char)(0x80 | (c & 0x3F));
+        } else {
+            out[k++] = (char)(0xE0 | (c >> 12));
+            out[k++] = (char)(0x80 | ((c >> 6) & 0x3F));
+            out[k++] = (char)(0x80 | (c & 0x3F));
+        }
+    }
+    return k;
+}
 
 static unsigned long new_lob(char *p, unsigned long n)
 {
@@ -53,7 +90,8 @@ long mock_length(unsigned long loc)
     return (long)lobs[loc].n;
 }
 
-void mock_substr(unsigned long loc, long pos, long want, unsigned long *len, char *data)
+void mock_substr(unsigned long loc, long pos, long want, unsigned long *len, char *data,
+                 unsigned long cap)
 {
     check(loc);
     if (++n_substr == fail_substr) {
@@ -70,8 +108,16 @@ void mock_substr(unsigned long loc, long pos, long want, unsigned long *len, cha
         fprintf(stderr, "mock: SUBSTR(%ld, %ld) outside 1..%lu\n", pos, want, lobs[loc].n);
         exit(99);
     }
-    memcpy(data, lobs[loc].p + pos - 1, (size_t)want);
-    *len = (unsigned long)want;
+    if (ccsid == 1252) {
+        *len = to_utf8((const unsigned char *)lobs[loc].p + pos - 1, (unsigned long)want, data, cap);
+    } else {
+        if ((unsigned long)want > cap) {
+            fprintf(stderr, "mock: piece does not fit the %lu-byte host variable\n", cap);
+            exit(99);
+        }
+        memcpy(data, lobs[loc].p + pos - 1, (size_t)want);
+        *len = (unsigned long)want;
+    }
     next_pos = pos + want;
     SQLCODE = 0;
 }
@@ -128,6 +174,7 @@ int main(int argc, char **argv)
     fail_substr = env("MOCK_FAIL_SUBSTR");
     fail_concat = env("MOCK_FAIL_CONCAT");
     fail_length = env("MOCK_FAIL_LENGTH");
+    ccsid = env("MOCK_CCSID");
 
     f = fopen(argv[3], "rb");
     if (!f || fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) < 0) {
