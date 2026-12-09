@@ -1,0 +1,66 @@
+// Patient roster: 32 columns, converted from the JavaScript schema.
+// Fields are checked by regex only (no transforms). Date columns accept the
+// formats listed by the date-pattern comments below. See docs/CONFIG.md.
+{
+  "options": {
+    "header": "auto",
+    "delimiter": "auto",
+    "encoding": "auto",
+    "dedupe": "row",
+    "outputHeader": "none",
+    "lineEnding": "crlf",
+    "trimFields": true
+  },
+  "columns": [
+    { "sequence": 1, "name": "File Date", "ifFail": "clearColumn",
+      "regex": [
+        "^(0?[1-9]|1[0-2])/(0?[1-9]|[12]\\d|3[01])/\\d{4}$",  // [M]M/[D]D/YYYY (03/27/2002)
+        "^(0?[1-9]|[12]\\d|3[01])\\s(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\s\\d{4}$",  // [D]D Mmm YYYY (27 Mar 2002)
+        "^\\d{4}-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\\d|3[01])$",  // YYYY-[M]M-[D]D (1997-07-01)
+        "^(0?[1-9]|[12]\\d|3[01])/(0?[1-9]|1[0-2])/\\d{4}$",  // [D]D/[M]M/YYYY (27/03/2002)
+        "^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\s([1-9]|[12]\\d|3[01]),\\s\\d{4}$",  // Mmm [D]D, YYYY (Jul 1, 1997)
+        "^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\s(0?[1-9]|[12]\\d|3[01])\\s\\d{4}$",  // Mmm [D]D YYYY (Mar 27 2002)
+        "^\\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])$"  // YYYYMMDD (19970701)
+      ] },
+    { "sequence": 2,  "name": "Assigning Authority Code",           "regex": "^.{0,50}$",     "ifFail": "clearColumn" },
+    { "sequence": 3,  "name": "Facility MRN",                       "regex": "^.{1,256}$",    "ifFail": "dropRow" },
+    { "sequence": 4,  "name": "First Name",                         "regex": "^.{1,256}$",    "ifFail": "dropRow" },
+    { "sequence": 5,  "name": "Middle Name",                        "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 6,  "name": "Last Name",                          "regex": "^.{1,256}$",    "ifFail": "dropRow" },
+    { "sequence": 7,  "name": "Patient Address Line 1",             "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 8,  "name": "Patient Address Line 2",             "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 9,  "name": "Patient City",                       "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 10, "name": "Patient State",                      "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 11, "name": "Zip Code",                           "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 12, "name": "Patient Home Phone Number",          "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 13, "name": "Patient DOB", "ifFail": "dropRow",
+      "regex": [
+        "^(0?[1-9]|1[0-2])/(0?[1-9]|[12]\\d|3[01])/\\d{4}$",  // [M]M/[D]D/YYYY (03/27/2002)
+        "^(0?[1-9]|[12]\\d|3[01])\\s(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\s\\d{4}$",  // [D]D Mmm YYYY (27 Mar 2002)
+        "^\\d{4}-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\\d|3[01])$",  // YYYY-[M]M-[D]D (1997-07-01)
+        "^(0?[1-9]|[12]\\d|3[01])/(0?[1-9]|1[0-2])/\\d{4}$",  // [D]D/[M]M/YYYY (27/03/2002)
+        "^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\s([1-9]|[12]\\d|3[01]),\\s\\d{4}$",  // Mmm [D]D, YYYY (Jul 1, 1997)
+        "^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\s(0?[1-9]|[12]\\d|3[01])\\s\\d{4}$",  // Mmm [D]D YYYY (Mar 27 2002)
+        "^\\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])$"  // YYYYMMDD (19970701)
+      ] },
+    { "sequence": 14, "name": "Insurance ID",                       "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 15, "name": "Insurance Company ID",               "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 16, "name": "Insurance Company Name",             "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 17, "name": "Social Security Number (SSN)",       "regex": "^.{0,11}$",     "ifFail": "clearColumn" },
+    { "sequence": 18, "name": "Consent",                            "regex": "(?i)^(?:Y|Yes|Permit|1|N|No|Deny|0|N/A|NA|not asked|)$", "ifFail": "clearColumn" },
+    { "sequence": 19, "name": "Primary Care Provider NPI",          "regex": "^.{0,32}$",     "ifFail": "clearColumn" },
+    { "sequence": 20, "name": "Receiving MRN",                      "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 21, "name": "Receiving Assigning Authority Code", "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 22, "name": "Receiving User First Name",          "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 23, "name": "Receiving User Last Name",           "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 24, "name": "Receiving User Credentials",         "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 25, "name": "Receiving User Email Address",       "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 26, "name": "Receiving User Direct Email",        "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 27, "name": "Receiving Provider NPI ID",          "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 28, "name": "Assigned List 1",                    "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 29, "name": "Assigned List 2",                    "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 30, "name": "Custom 1",                           "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 31, "name": "Custom 2",                           "regex": "^.{0,256}$",    "ifFail": "clearColumn" },
+    { "sequence": 32, "name": "Custom 3",                           "regex": "^.{0,256}$",    "ifFail": "clearColumn" }
+  ]
+}
