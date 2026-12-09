@@ -1,0 +1,10 @@
+RC=1
+MSG=Validated 5001 rows: 4050 written, 951 dropped (331 duplicates), 1551 fields cleared, 3867 transformed; 2562 errors logged. Input: UTF-8, delimiter ',', header row skipped, 40 empty rows skipped.
+READ=5001
+WRITTEN=4050
+DROPPED=951
+DUPS=331
+ERRORS=2562
+FIELDS_CLEARED=1551
+FIELDS_TRANSFORMED=3867
+EMPTY_ROWS_SKIPPED=40
