@@ -6,7 +6,8 @@
 CREATE OR REPLACE PROCEDURE ROSTERLIB.ROSTER_VALIDATE (
     IN  INPUT_PATH     VARCHAR(1024),  -- IFS path of the CSV to validate
     IN  CONFIG_PATH    VARCHAR(1024),  -- IFS path of the JSON config
-    IN  OUTPUT_PATH    VARCHAR(1024),  -- cleaned CSV; '' = replace the input file
+    IN  OUTPUT_PATH    VARCHAR(1024),  -- cleaned CSV; '' = replace the input file;
+                                       -- '*NONE' = errors only, no cleaned file
     IN  ERROR_PATH     VARCHAR(1024),  -- error CSV: row,column,value,error,outcome
     OUT RETURN_CODE    INTEGER,        -- see below
     OUT MESSAGE        VARCHAR(1024),  -- summary, or what went wrong

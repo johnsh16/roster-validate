@@ -65,6 +65,8 @@ typedef struct {
     long chars_replaced;         /* undecodable characters, became U+FFFD    */
     long regex_limit_hits;       /* regex gave up (too complex), counted fail*/
     int header_skipped;
+    int errors_only;             /* output_path was *NONE: rows_written is the
+                                    number a full run would write             */
     unsigned char delimiter;
     char encoding[48];           /* UTF-8 name of the input encoding         */
 } rv_result;
@@ -72,7 +74,8 @@ typedef struct {
 typedef struct {
     const char *input_path;   /* native encoding (job CCSID on IBM i)           */
     const char *config_path;
-    const char *output_path;  /* NULL or "" = replace the input file            */
+    const char *output_path;  /* NULL or "" = replace the input file;
+                                 "*NONE" = errors only: write no cleaned file   */
     const char *error_path;
 } rv_paths;
 
@@ -156,6 +159,8 @@ void rv_out_abort(rv_out *o);                          /* frees o, removes temp 
 /* 1 if both paths name the same existing file, else 0. */
 int  rv_same_file(const char *a, const char *b);
 int  rv_path_empty(const char *p);
+/* 1 if p is *NONE (any case, blanks around it): no file. */
+int  rv_path_none(const char *p);
 
 /* ---------------------------------------------------------------- decoding (decode.c) */
 

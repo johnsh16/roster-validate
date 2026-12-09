@@ -158,6 +158,8 @@ static void write_row(ctx *c, const rv_record *r)
 {
     size_t i;
     rv_buf *b = &c->line;
+    if (!c->out)
+        return; /* errors only */
     b->len = 0;
     for (i = 0; i < r->n; i++) {
         if (i)
@@ -174,6 +176,8 @@ static void write_header(ctx *c)
     const rv_record *h = &c->hdr;
     rv_buf *b = &c->line;
     int use_input = c->cfg.output_header == RV_OUTHDR_INPUT && h->n == c->cfg.ncols;
+    if (!c->out)
+        return; /* errors only */
     b->len = 0;
     for (i = 0; i < c->cfg.ncols; i++) {
         if (i)
@@ -422,7 +426,7 @@ static int fail_io(rv_result *res, int code, int err, const char *what)
 
 static int do_run(ctx *c, const rv_paths *p, rv_result *res)
 {
-    int err = 0, r, in_place, rc;
+    int err = 0, r, in_place, rc, errors_only;
     long rows_right_width = 0, first_width = -1;
     const char *final_out;
     rv_dscore ds;
@@ -435,12 +439,17 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
         return fail_io(res, RV_E_ARGS, 0, "no config file given");
     if (rv_path_empty(p->error_path))
         return fail_io(res, RV_E_ARGS, 0, "no error file given");
-    in_place = rv_path_empty(p->output_path) || rv_same_file(p->input_path, p->output_path);
-    final_out = in_place ? p->input_path : p->output_path;
-    if (rv_same_file(p->error_path, p->input_path) || rv_same_file(p->error_path, final_out) ||
+    /* *NONE: errors only. The rows are validated exactly as in a full run,
+     * but no cleaned file is written and the input is left alone; a later
+     * full run writes the cleaned file. */
+    errors_only = rv_path_none(p->output_path);
+    res->errors_only = errors_only;
+    in_place = !errors_only && (rv_path_empty(p->output_path) || rv_same_file(p->input_path, p->output_path));
+    final_out = errors_only ? NULL : in_place ? p->input_path : p->output_path;
+    if (rv_same_file(p->error_path, p->input_path) || (final_out && rv_same_file(p->error_path, final_out)) ||
         rv_same_file(p->error_path, p->config_path))
         return fail_io(res, RV_E_ARGS, 0, "the error file must be a different file from the input, output and config files");
-    if (!in_place && rv_same_file(p->output_path, p->config_path))
+    if (final_out && !in_place && rv_same_file(p->output_path, p->config_path))
         return fail_io(res, RV_E_ARGS, 0, "the output file must not be the config file");
 
     /* --- config --- */
@@ -503,7 +512,7 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
     /* --- outputs --- */
     if (rv_out_create(p->error_path, NULL, &c->errf, &err) != 0)
         return fail_io(res, RV_E_OUTPUT_IO, err, "cannot create the error file");
-    if (rv_out_create(final_out, in_place ? p->input_path : NULL, &c->out, &err) != 0)
+    if (final_out && rv_out_create(final_out, in_place ? p->input_path : NULL, &c->out, &err) != 0)
         return fail_io(res, RV_E_OUTPUT_IO, err, in_place ? "cannot create a temporary file beside the input file"
                                                           : "cannot create the output file");
     c->line.len = 0;
@@ -594,14 +603,14 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
                 flush_errors(c, res, c->rec.line, 0);
                 res->rows_dropped++;
             }
-            if (rv_out_error(c->out) || rv_out_error(c->errf))
+            if ((c->out && rv_out_error(c->out)) || rv_out_error(c->errf))
                 break;
         }
         if (!header_written && c->cfg.output_header != RV_OUTHDR_NONE)
             write_header(c);
     }
     res->chars_replaced = c->dec->replaced;
-    if (rv_out_error(c->out))
+    if (c->out && rv_out_error(c->out))
         return fail_io(res, RV_E_OUTPUT_IO, rv_out_error(c->out), "error writing the output file");
     if (rv_out_error(c->errf))
         return fail_io(res, RV_E_OUTPUT_IO, rv_out_error(c->errf), "error writing the error file");
@@ -629,7 +638,7 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
     c->errf = NULL;
     if (rc != 0)
         return fail_io(res, RV_E_OUTPUT_IO, err, "cannot write the error file");
-    rc = rv_out_commit(c->out, &err);
+    rc = c->out ? rv_out_commit(c->out, &err) : 0;
     c->out = NULL;
     if (rc != 0)
         return fail_io(res, RV_E_REPLACE, err, in_place
@@ -644,7 +653,7 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
     plural(&m, res->rows_read, "row", "rows");
     rv_buf_puts(&m, ": ");
     rv_buf_putl(&m, res->rows_written);
-    rv_buf_puts(&m, " written, ");
+    rv_buf_puts(&m, errors_only ? " to write, " : " written, ");
     rv_buf_putl(&m, res->rows_dropped);
     rv_buf_puts(&m, " dropped");
     if (res->duplicates) {
@@ -680,6 +689,8 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
         rv_buf_puts(&m, " too complex (counted as failures)");
     }
     rv_buf_putc(&m, '.');
+    if (errors_only)
+        rv_buf_puts(&m, " Errors only: no cleaned file was written.");
     detail_buf(res, &m);
     if (res->rows_written == 0)
         res->code = RV_NO_DATA;

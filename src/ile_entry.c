@@ -7,7 +7,8 @@
  *
  *   argv[1]  IN  VARCHAR  input file path (IFS)
  *   argv[2]  IN  VARCHAR  config file path
- *   argv[3]  IN  VARCHAR  output file path ('' = replace the input file)
+ *   argv[3]  IN  VARCHAR  output file path ('' = replace the input file,
+ *                         '*NONE' = errors only: no cleaned file)
  *   argv[4]  IN  VARCHAR  error file path
  *   argv[5]  OUT INTEGER  return code (see rv.h / docs/IBMI.md)
  *   argv[6]  OUT VARCHAR(1024) message

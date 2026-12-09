@@ -475,6 +475,42 @@ class Large(Case):
         print(f"\n  {n} rows in {elapsed:.2f}s", file=sys.stderr)
 
 
+class ErrorsOnly(Case):
+    """-o *NONE: the error file and counts of a full run, and no cleaned file."""
+
+    DATA = ("Member ID,Last Name,DOB,State\n10001,Smith,1980-02-09,oh\n10002,Lee,02/30/1980,IN\n"
+            "10003,O'Brien,1975-12-31,\n10001,Smith,1980-02-09,oh\nx,Kim,1980-01-01,TX\n")
+
+    def test_same_errors_as_full_run(self):
+        rc_full = self.run_rv(self.DATA, extra=["-v"])
+        full_err, full_msg = self.read("errors.csv"), self.stderr
+        os.remove(self.path("out.csv"))
+        rc = self.run_rv(self.DATA, out=False, extra=["-o", "*NONE", "-v"])
+        self.assertEqual(rc, rc_full, self.stderr)
+        self.assertEqual(self.read("errors.csv"), full_err)
+        self.assertEqual(self.stderr.splitlines()[1], full_msg.splitlines()[1])  # the counts
+        self.assertIn("2 to write, 3 dropped", self.stderr)
+        self.assertIn("Errors only: no cleaned file was written.", self.stderr)
+        self.assertFalse(os.path.exists(self.path("out.csv")))
+        self.assertEqual([f for f in os.listdir(self.dir) if f.endswith(".tmp")], [])
+
+    def test_input_is_not_replaced(self):
+        rc = self.run_rv(self.DATA, out=False, extra=["-o", " *none "])
+        self.assertEqual(rc, 1, self.stderr)
+        self.assertEqual(self.read("in.csv"), self.DATA)
+
+    def test_no_rows_to_write(self):
+        rc = self.run_rv("1,Smith,1980-02-09,OH\n", out=False, extra=["-o", "*NONE"])
+        self.assertEqual(rc, 2)
+        self.assertIn("0 to write", self.stderr)
+
+    def test_error_file_still_checked(self):
+        inp = self.write("in.csv", self.DATA)
+        p = subprocess.run([EXE, "-c", self.config(), "-e", inp, "-o", "*NONE", inp], capture_output=True)
+        self.assertEqual(p.returncode, 10)
+        self.assertEqual(self.read("in.csv"), self.DATA)
+
+
 if __name__ == "__main__":
     EXE = os.path.abspath(sys.argv.pop(1))
     unittest.main(verbosity=1)

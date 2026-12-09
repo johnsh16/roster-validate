@@ -74,7 +74,9 @@ def main():
                 f.write(data)
             with open(conf, "wb") as f:
                 f.write(c)
-            p = subprocess.run([exe, "-c", conf, "-e", err, "-o", out, inp], capture_output=True)
+            # some runs are errors only (-o *NONE): no cleaned file
+            o = "*NONE" if rng.random() < 0.2 else out
+            p = subprocess.run([exe, "-c", conf, "-e", err, "-o", o, inp], capture_output=True)
             text = p.stderr.decode("utf-8", "replace")
             if p.returncode not in CODES or "Sanitizer" in text or "runtime error" in text:
                 failures += 1

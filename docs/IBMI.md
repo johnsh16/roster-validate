@@ -41,7 +41,7 @@ the return code.
 |---|---|---|---|
 | 1 | `INPUT_PATH` | IN VARCHAR(1024) | The CSV to validate. |
 | 2 | `CONFIG_PATH` | IN VARCHAR(1024) | The JSON config. |
-| 3 | `OUTPUT_PATH` | IN VARCHAR(1024) | Where to write the cleaned rows. `''` replaces the input file. |
+| 3 | `OUTPUT_PATH` | IN VARCHAR(1024) | Where to write the cleaned rows. `''` replaces the input file. `'*NONE'` writes no cleaned file: errors only (see the README). |
 | 4 | `ERROR_PATH` | IN VARCHAR(1024) | Where to write the error CSV. It must not be the input, output or config file. |
 | 5 | `RETURN_CODE` | OUT INTEGER | See below. |
 | 6 | `MESSAGE` | OUT VARCHAR(1024) | Summary, or what went wrong, in the job's CCSID. |
@@ -64,6 +64,10 @@ trailing blanks.
 | 21 | none | The input does not fit the schema: no delimiter could be found, or no row has the expected number of fields (the wrong file, or the wrong delimiter). |
 | 30 | none | The output or error file cannot be created or written (permissions, missing folder, disk full). |
 | 31 | error file only | The error file was written, but the cleaned file could not be renamed into place. |
+
+With `OUTPUT_PATH = '*NONE'`, "written" means the error file only: codes 0–2
+are returned as for a full run (`ROWS_WRITTEN` counts the rows a full run would
+write), and code 31 cannot occur.
 | 40 | none | Out of memory. |
 
 "None" means that no output or error file is created or changed, and the input
@@ -88,7 +92,11 @@ file is unchanged.
 - **Activation group.** The program runs in `ACTGRP(*NEW)`, so every call
   starts clean and all of its storage is freed when it returns.
 - **Memory.** Memory use is a few hundred KB plus 24 bytes per distinct written
-  row (for duplicate detection), whatever the file size. The modules are
+  row (for duplicate detection), whatever the file size.
+- **Errors first.** A call with `OUTPUT_PATH = '*NONE'` returns once the error
+  file is written, without writing or syncing the cleaned file. The cleaned
+  file can then be produced by a later ordinary call, for example from a
+  batch job submitted with `SBMJOB`, off the caller's critical path. The modules are
   compiled with `TERASPACE(*YES *TSIFC)`, so very large files are not limited
   by the 16 MB single-level-storage allocation limit.
 - **Locks.** If another job has locked the input file, the run fails with

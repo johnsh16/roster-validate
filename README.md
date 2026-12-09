@@ -54,6 +54,28 @@ Input: UTF-8, delimiter '|', header row skipped.` For a failure it describes
 the problem, such as `config: column 6 (Date of Birth): bad regex "(": missing )`
 or `cannot open the input file: No such file or directory`.
 
+### Errors first, cleaned file later
+
+When the error file is needed quickly and the cleaned file is not, pass
+`'*NONE'` as the output path:
+
+```sql
+CALL ROSTERLIB.ROSTER_VALIDATE('/rosters/in/acme.csv', '/rosters/config/roster.json',
+                               '*NONE', '/rosters/errors/acme.csv',
+                               :RC, :MSG, :READ, :WRITTEN, :DROPPED, :DUPS, :ERRORS);
+```
+
+The rows are validated exactly as in a full run, and the error file and the
+counts are the same, but no cleaned file is written and the input file is not
+touched. `WRITTEN` is the number of rows a full run will write, and the return
+codes mean the same (2: no row would be written). `MSG` says `to write`
+instead of `written` and ends with `Errors only: no cleaned file was written.`
+Later, when convenient, make the ordinary call with an output path (or `''`)
+to write the cleaned file. That call validates the file again, so it gives the
+same results as long as the input and config have not changed. (One exception:
+with the default date pivot, a two-digit year is read against the current
+year, so the two calls can differ if a new year starts in between.)
+
 For building, the procedure definition and an example calling procedure, see
 [docs/IBMI.md](docs/IBMI.md). The config format is in [docs/CONFIG.md](docs/CONFIG.md).
 
@@ -99,7 +121,7 @@ in SQL.
 make test        # build, unit tests, end-to-end tests, regex vs JavaScript, portability check
 make test-asan   # the same under AddressSanitizer and UBSan
 python3 tests/fuzz.py build/asan/roster-validate 2000
-make bench       # throughput on generated rosters
+make bench       # throughput on generated rosters (tools/bench.py --errors-only for -o *NONE)
 python3 tools/compare_builds.py OLD_BINARY build/roster-validate   # outputs must not change
 ```
 

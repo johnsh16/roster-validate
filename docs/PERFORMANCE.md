@@ -91,9 +91,6 @@ removes the memo cost instead.
 
 Considered and not done:
 
-- *A faster duplicate hash.* Hashing 8 bytes at a time would save about 5%
-  but replaces the hash whose collision rate the duplicate check relies on
-  (rows are not compared byte by byte); not worth the risk.
 - *Multi-threading.* The program runs as one SQL external procedure call;
   one core is the expected budget on IBM i.
 - *Dropping `fsync`.* It is what makes the output safe to load after a crash.
@@ -129,6 +126,50 @@ About 1.7–1.9× the throughput. What remains is spread out: regex matching
 (about 30%, now mostly real work), duplicate hashing (9%), CSV scanning and
 field cleanup (17%), and transforms (7%).
 
+## Second round: errors first, and a faster duplicate hash
+
+The error CSV is what the caller waits for; the cleaned file is not on a
+deadline. Two further changes:
+
+**Errors-only calls.** `OUTPUT_PATH = '*NONE'` (`-o '*NONE'` on the command
+line) validates every row exactly as a full run does and writes the same
+error file with the same counts, but formats and writes no cleaned rows and
+leaves the input file alone. A later ordinary call writes the cleaned file.
+The two-call flow costs more CPU in total (the file is validated twice), but
+only the first call is on the caller's critical path. `*NONE` is recognised in
+`io.c`, a native module, because on IBM i the path is in the job's EBCDIC
+CCSID.
+
+**Duplicate fingerprints with MurmurHash3 x64-128.** The old fingerprint
+hashed one byte at a time with two multiplications per byte. Each row's
+length-prefixed fields are now gathered into one reused buffer and hashed 16
+bytes at a time with MurmurHash3 x64-128, a public-domain hash that passes
+the SMHasher quality tests. On little-endian machines it gives the reference
+values (checked against the published vector for "The quick brown fox jumps
+over the lazy dog"); on IBM i the words are read in big-endian order, which
+does not change its quality, and fingerprints are never stored. Duplicate
+checking went from about 62 M to 31 M instructions on the 3 MB sample. A new
+unit test inserts a million similar distinct rows (no collisions) and checks
+that repeats find their first row and that field boundaries count.
+
+Instructions executed, first 3 MB of each benchmark file:
+
+| Input | Previous (full) | Now (full) | Now (errors only) |
+|---|---:|---:|---:|
+| UTF-8, comma | 595 M | 564 M (−5%) | 510 M (−14%) |
+| UTF-8, pipe | 599 M | 568 M (−5%) | 514 M (−14%) |
+| Windows-1252 | 668 M | 637 M (−5%) | 584 M (−13%) |
+| UTF-16LE | 371 M | 356 M (−4%) | 329 M (−11%) |
+| EBCDIC CCSID 37 | 665 M | 634 M (−5%) | 580 M (−13%) |
+
+The instruction counts understate the gain of errors-only on IBM i: they do
+not include the disk time for writing and syncing the cleaned file, which for
+the 200,000-row benchmark is 59 MB against a 1 MB error file. On this
+container the file system absorbs that almost for free; on real disk it is
+likely the larger part. `tools/bench.py --errors-only` measures this mode;
+`make bench` on the IBM i itself (PASE with gcc) gives the number that
+matters.
+
 ## Checking that nothing changed
 
 Every change is meant to leave the output byte for byte the same. Besides
@@ -144,6 +185,11 @@ Every change is meant to leave the output byte for byte the same. Besides
   subjects (with invalid UTF-8 and subjects up to 3,000 bytes) and on
   pathological patterns that need the memoised search or hit the step limit:
   identical.
+- Errors-only runs wrote the same error file and returned the same code and
+  counts as full runs on all five benchmark rosters (200,000 rows each), and
+  `tests/test_cli.py` checks this, that no cleaned or temporary file is left,
+  and that the input is untouched. The fuzzer now makes one run in five
+  errors-only, under the sanitizers.
 - `tests/unit.c` has new checks that a regex and a transform give the same
   answers when reused across fields of different lengths, for anchored
   alternations, lookaheads, and patterns that fall back to the memoised

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -47,6 +48,23 @@ int rv_path_empty(const char *p)
 {
     if (!p)
         return 1;
+    while (*p == ' ')
+        p++;
+    return *p == 0;
+}
+
+int rv_path_none(const char *p)
+{
+    static const char kw[] = "*NONE"; /* job CCSID: this is a native module */
+    size_t i;
+    if (!p)
+        return 0;
+    while (*p == ' ')
+        p++;
+    for (i = 0; kw[i]; i++)
+        if (toupper((unsigned char)p[i]) != (unsigned char)kw[i])
+            return 0;
+    p += i;
     while (*p == ' ')
         p++;
     return *p == 0;

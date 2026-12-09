@@ -143,9 +143,10 @@ EBCDIC is read as Windows-1252. Set `encoding` for anything else.
 earlier row that was written. Rows are compared after transforms and cleared
 fields are applied, so differences in date format, phone punctuation or
 padding do not hide a duplicate. Rows that were dropped for errors are not
-compared. Each row is kept as a 128-bit fingerprint (24 bytes per row), so a
-million rows need about 24 MB. The chance of two different rows having the
-same fingerprint is about one in 10²⁰.
+compared. Each row is kept as a 128-bit fingerprint (MurmurHash3, 24 bytes per
+row), so a million rows need about 24 MB. The chance of two different rows
+having the same fingerprint is negligible (about one in 10²⁶ for a million
+rows).
 
 **`"dedupe": [1, 6]`** drops a row whose key columns (here 1 and 6) equal
 those of an earlier row, and keeps the first. Use this when the same member

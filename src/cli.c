@@ -18,7 +18,8 @@ static void usage(void)
             "usage: roster-validate -c CONFIG.json -e ERRORS.csv [-o OUTPUT.csv] [-v] INPUT.csv\n"
             "  -c FILE  config file (JSON)\n"
             "  -e FILE  error CSV to write (row,column,value,error,outcome)\n"
-            "  -o FILE  cleaned CSV to write; without -o the input file is replaced\n"
+            "  -o FILE  cleaned CSV to write; without -o the input file is replaced;\n"
+            "           -o '*NONE' writes only the error file (no cleaned file)\n"
             "  -v       print the counts\n"
             "exit status: 0 ok, 1 ok with errors logged, 2 no rows written,\n"
             "             10 bad arguments, 11/12 config, 20/21 input, 30/31 output, 40 memory\n");
