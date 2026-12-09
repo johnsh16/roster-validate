@@ -35,7 +35,8 @@ RUNSQLSTM SRCSTMF('/home/JSMITH/roster-validate/ibmi/create_procedure.sql') COMM
 ```
 
 `ibmi/example_caller.sql` shows an SQL procedure that calls it and branches on
-the return code, and `CHECK_ROSTER`, which calls `ROSTER_VALIDATE_CLOB` and
+the return code, `LOAD_ROSTER_CLOB`, which does the same with the roster
+passed as a CLOB, and `CHECK_ROSTER`, which calls `ROSTER_VALIDATE_CLOB` and
 reports what happened whichever way the call goes:
 
 | `P_RC` | `P_OUTCOME` | What happened |

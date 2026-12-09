@@ -40,6 +40,60 @@ BEGIN
     END CASE;
 END;
 
+-- Example: the same as LOAD_ROSTER, with the roster passed as a CLOB.
+-- The cleaned rows go to an IFS file (there is no input file to replace),
+-- which is loaded and then removed; the error CSV comes back as a CLOB.
+
+CREATE OR REPLACE PROCEDURE ROSTERLIB.LOAD_ROSTER_CLOB (
+    IN  P_ROSTER  CLOB(2G),
+    OUT P_ERRORS  CLOB(2G)            -- the error CSV (CCSID 1208)
+)
+LANGUAGE SQL
+MODIFIES SQL DATA
+BEGIN
+    DECLARE V_RC       INTEGER DEFAULT 0;
+    DECLARE V_MSG      VARCHAR(1024) DEFAULT '';
+    DECLARE V_READ     INTEGER DEFAULT 0;
+    DECLARE V_WRITTEN  INTEGER DEFAULT 0;
+    DECLARE V_DROPPED  INTEGER DEFAULT 0;
+    DECLARE V_DUPS     INTEGER DEFAULT 0;
+    DECLARE V_ERRORS   INTEGER DEFAULT 0;
+    DECLARE V_CLEAN    VARCHAR(1024);
+
+    -- A cleaned file of its own for each call, so that calls running at the
+    -- same time do not overwrite each other's.
+    SET V_CLEAN = '/rosters/work/roster_'
+                  CONCAT VARCHAR_FORMAT(CURRENT TIMESTAMP, 'YYYYMMDDHH24MISSFF6')
+                  CONCAT '.clean.csv';
+
+    CALL ROSTERLIB.ROSTER_VALIDATE_CLOB(P_ROSTER, '/rosters/config/roster.json', V_CLEAN,
+                                        P_ERRORS, V_RC, V_MSG,
+                                        V_READ, V_WRITTEN, V_DROPPED, V_DUPS, V_ERRORS);
+
+    CASE
+      WHEN V_RC IN (0, 1) THEN
+        -- Load the cleaned rows (UTF-8, comma-delimited, every field quoted,
+        -- no header row unless options.outputHeader is set), then remove the
+        -- file, e.g.:
+        --   CALL QSYS2.QCMDEXC('CPYFRMIMPF FROMSTMF(''' CONCAT V_CLEAN CONCAT ''') TOFILE(ROSTERLIB/ROSTER) '
+        --        CONCAT 'MBROPT(*ADD) RCDDLM(*CRLF) DTAFMT(*DLM) STRDLM(''"'') FLDDLM('','') RPLNULLVAL(*FLDDFT)');
+        --   CALL QSYS2.QCMDEXC('RMVLNK OBJLNK(''' CONCAT V_CLEAN CONCAT ''')');
+        -- When V_RC = 1, P_ERRORS lists the fields cleared and rows dropped.
+        SET V_MSG = V_MSG;
+      WHEN V_RC = 2 THEN
+        -- Nothing to load: every row was rejected or the roster was empty.
+        -- The cleaned file exists but is empty; remove it (RMVLNK as above).
+        -- Return normally, so the caller gets P_ERRORS, which says why.
+        SET V_MSG = V_MSG;
+      ELSE
+        -- 10 and above: the run failed and wrote nothing (31: P_ERRORS was
+        -- written, but the cleaned file could not be put in place). V_MSG
+        -- says why. SIGNAL ends the call with an error, and the caller does
+        -- not get P_ERRORS; see CHECK_ROSTER below to return it instead.
+        SIGNAL SQLSTATE '75001' SET MESSAGE_TEXT = V_MSG;
+    END CASE;
+END;
+
 -- Example: the roster arrives as a CLOB and the errors go back as a CLOB,
 -- with error handling that tells you what happened, whatever happened.
 -- Nothing touches the IFS; the cleaned file can be written later.
