@@ -669,6 +669,32 @@ class ClobEntry(Case):
         self.assertEqual(errs, "")
 
 
+class PatientRosterExample(Case):
+    """examples/patient-roster-errors: a 5000-row roster with every kind of
+    error, and the output worked out by tools/gen_patient_roster.py."""
+    EXAMPLE = os.path.join(ROOT, "examples", "patient-roster-errors")
+
+    def expected(self, name):
+        with open(os.path.join(self.EXAMPLE, name), "rb") as f:
+            return f.read().decode("utf-8")
+
+    def test_generator_reproduces_the_example(self):
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "gen_patient_roster.py"), self.dir],
+                       check=True, capture_output=True)
+        for name in ("roster.csv", "expected-errors.csv", "expected-clean.csv", "expected-summary.txt"):
+            self.assertEqual(self.read(name), self.expected(name), name)
+
+    def test_output_matches_expected(self):
+        conf = os.path.join(ROOT, "examples", "patient-roster-config.json")
+        p = subprocess.run([EXE, "-c", conf, "-e", self.path("errors.csv"), "-o", self.path("out.csv"),
+                            os.path.join(self.EXAMPLE, "roster.csv")], capture_output=True)
+        summary = dict(l.split("=", 1) for l in self.expected("expected-summary.txt").splitlines())
+        self.assertEqual(p.returncode, int(summary["RC"]))
+        self.assertEqual(p.stderr.decode("utf-8").strip(), summary["MSG"])
+        self.assertEqual(self.read("errors.csv"), self.expected("expected-errors.csv"))
+        self.assertEqual(self.read("out.csv"), self.expected("expected-clean.csv"))
+
+
 if __name__ == "__main__":
     EXE = os.path.abspath(sys.argv.pop(1))
     unittest.main(verbosity=1)

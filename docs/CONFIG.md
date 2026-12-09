@@ -62,8 +62,10 @@ The rules below apply to whole rows. They write an error row with an empty
 | A quoted field is never closed, so it runs to the end of the file. | `Unterminated quoted field (missing closing quote)` |
 | Duplicate (see below). | `Duplicate of row 12` |
 
-Rows where every field is empty (`,,,,`) and blank lines are skipped without
-an error, and counted in the message.
+Rows where every field is empty (`,,,,`, or only spaces) are skipped without
+an error, and counted in the message (`3 empty rows skipped`). Blank lines,
+with nothing on them at all, are skipped too, but are not counted. Both still
+count as lines for the `row` numbers.
 
 The `row` value is the line number in the input file where the record starts,
 counting the header line. It matches the row number a spreadsheet shows,

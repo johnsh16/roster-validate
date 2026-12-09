@@ -1,0 +1,2 @@
+# Byte-exact test data: CRLF line endings must survive checkout.
+examples/patient-roster-errors/* -text
