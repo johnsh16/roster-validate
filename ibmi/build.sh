@@ -1,0 +1,62 @@
+#!/QOpenSys/usr/bin/sh
+# Build roster-validate on IBM i with the ILE C compiler.
+#
+#   ibmi/build.sh LIBRARY            (from the repository folder on the IFS)
+#
+# Run it from QSH (STRQSH) or an SSH/PASE shell. It creates:
+#   LIBRARY/RSTVALID   the program behind the SQL external procedure
+#   LIBRARY/RSTVALCLI  a command-line version, for testing from QSH:
+#                      CALL LIBRARY/RSTVALCLI PARM('-c' '/cfg.json' '-e' '/err.csv' '/in.csv')
+# and leaves compile listings in the spool (OUTPUT(*PRINT)).
+#
+# Compile options, and why:
+#   SYSIFCOPT(*IFS64IO)     IFS file I/O with 64-bit offsets (files over 2 GB)
+#   TERASPACE(*YES *TSIFC)  malloc() uses teraspace: allocations over 16 MB
+#                           (the duplicate table for very large files)
+#   TGTCCSID(37)            literals in the native modules (io.c, msg.c, cli.c,
+#                           ile_entry.c) are EBCDIC; the data modules switch
+#                           their own literals to ASCII with #pragma convert(819)
+#   DBGVIEW(*SOURCE)        debuggable with STRDBG
+set -e
+LIB=${1:?usage: ibmi/build.sh LIBRARY}
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+SRC="$HERE/src"
+
+# The sources are plain ASCII; make sure the IFS knows it, whatever tool
+# copied them here.
+for f in "$SRC"/*.c "$SRC"/*.h; do
+    setccsid 819 "$f"
+done
+
+OPTS="SYSIFCOPT(*IFS64IO) TERASPACE(*YES *TSIFC) TGTCCSID(37) DBGVIEW(*SOURCE) OPTIMIZE(30) OUTPUT(*PRINT) INCDIR('$SRC')"
+
+cmod() { # MODULE file.c
+    echo "CRTCMOD $LIB/$1 <- $2"
+    system "CRTCMOD MODULE($LIB/$1) SRCSTMF('$SRC/$2') $OPTS"
+}
+
+cmod RVUTIL    util.c
+cmod RVIO      io.c
+cmod RVTABLES  tables.c
+cmod RVDECODE  decode.c
+cmod RVCSV     csv.c
+cmod RVREGEX   regex.c
+cmod RVJSON    json.c
+cmod RVXFORM   transform.c
+cmod RVCONFIG  config.c
+cmod RVDEDUP   dedup.c
+cmod RVVALID   validate.c
+cmod RVMSG     msg.c
+cmod RVENTRY   ile_entry.c
+cmod RVCLI     cli.c
+
+CORE="$LIB/RVUTIL $LIB/RVIO $LIB/RVTABLES $LIB/RVDECODE $LIB/RVCSV $LIB/RVREGEX $LIB/RVJSON $LIB/RVXFORM $LIB/RVCONFIG $LIB/RVDEDUP $LIB/RVVALID $LIB/RVMSG"
+
+# ACTGRP(*NEW): every call starts clean and all storage is released when it
+# returns, even after an unexpected failure.
+echo "CRTPGM $LIB/RSTVALID"
+system "CRTPGM PGM($LIB/RSTVALID) MODULE($LIB/RVENTRY $CORE) ENTMOD($LIB/RVENTRY) ACTGRP(*NEW) TEXT('Roster CSV validation (SQL external procedure)') REPLACE(*YES)"
+echo "CRTPGM $LIB/RSTVALCLI"
+system "CRTPGM PGM($LIB/RSTVALCLI) MODULE($LIB/RVCLI $CORE) ENTMOD($LIB/RVCLI) ACTGRP(*NEW) TEXT('Roster CSV validation (command line)') REPLACE(*YES)"
+
+echo "Built $LIB/RSTVALID and $LIB/RSTVALCLI. Register the procedure with ibmi/create_procedure.sql."

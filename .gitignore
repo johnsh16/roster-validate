@@ -1,0 +1,4 @@
+build/
+fuzz-fail-*/
+*.tmp
+__pycache__/
