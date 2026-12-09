@@ -35,7 +35,20 @@ RUNSQLSTM SRCSTMF('/home/JSMITH/roster-validate/ibmi/create_procedure.sql') COMM
 ```
 
 `ibmi/example_caller.sql` shows an SQL procedure that calls it and branches on
-the return code.
+the return code, and `CHECK_ROSTER`, which calls `ROSTER_VALIDATE_CLOB` and
+reports what happened whichever way the call goes:
+
+| `P_RC` | `P_OUTCOME` | What happened |
+|---|---|---|
+| 0, 1, 2 | `VALID`, `CORRECTED`, `NO_ROWS` | The roster was validated; `P_ERRORS` holds the error CSV. |
+| 10 and above | `CONFIG_INVALID`, `INPUT_MISMATCH`, ... | The program ran but could not validate. `P_MSG` says why; if a LOB operation failed, `P_SQLCODE` is its SQLCODE. |
+| -1 | `SQL_ERROR` | The `CALL` itself failed (procedure or program missing, no authority, the program crashed, a bad locator). `P_SQLSTATE`, `P_SQLCODE` and `P_MSG` give Db2's error with a hint. |
+| -2 | `NO_RESULT` | The program returned without setting its outputs. |
+
+Every call is also written to `ROSTERLIB.ROSTER_RUN_LOG` (job, user, code,
+message, SQLSTATE, sizes and counts) by an `AUTONOMOUS` procedure, so the row
+stays even if the caller rolls back. Create the table once; the `CREATE TABLE`
+fails if it already exists.
 
 ## Parameters
 
