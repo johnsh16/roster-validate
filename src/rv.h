@@ -264,6 +264,7 @@ typedef struct {
 void rv_record_init(rv_record *r);
 void rv_record_free(rv_record *r);
 void rv_record_set(rv_record *r, size_t i, const char *s, size_t n); /* replace field i */
+void rv_record_pad(rv_record *r, size_t n); /* append empty fields up to n */
 
 int  rv_csv_init(rv_csv *c, rv_dec *dec, int *err);  /* fills the detection sample */
 /* Best delimiter among candidates for the sample; expected_fields > 1 favours

@@ -67,6 +67,17 @@ void rv_record_set(rv_record *r, size_t i, const char *s, size_t n)
     r->flen[i] = n;
 }
 
+void rv_record_pad(rv_record *r, size_t n)
+{
+    /* Each new field is an empty, NUL-terminated string at the end of text. */
+    while (r->n < n) {
+        rv_buf_reserve(&r->text, 1);
+        r->text.p[r->text.len] = 0;
+        push_field(r, r->text.len, 0);
+        r->text.len++;
+    }
+}
+
 /* ------------------------------------------------------------ detection */
 
 static void field_counts(const unsigned char *t, size_t n, unsigned char delim, int drop_last,

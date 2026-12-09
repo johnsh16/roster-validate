@@ -180,14 +180,19 @@ static void write_header(ctx *c)
     size_t i;
     const rv_record *h = &c->hdr;
     rv_buf *b = &c->line;
-    int use_input = c->cfg.output_header == RV_OUTHDR_INPUT && h->n == c->cfg.ncols;
+    size_t hn = h->n;
+    int use_input;
+    while (hn > c->cfg.ncols && h->flen[hn - 1] == 0)
+        hn--;
+    /* A short input header is completed from the config's names. */
+    use_input = c->cfg.output_header == RV_OUTHDR_INPUT && hn > 0 && hn <= c->cfg.ncols;
     if (!c->out)
         return; /* errors only */
     b->len = 0;
     for (i = 0; i < c->cfg.ncols; i++) {
         if (i)
             rv_buf_putc(b, ',');
-        if (use_input) {
+        if (use_input && i < hn) {
             put_quoted(b, h->text.p + h->off[i], h->flen[i]);
         } else if (c->cfg.cols[i]) {
             put_quoted(b, c->cfg.cols[i]->name, strlen(c->cfg.cols[i]->name));
@@ -292,7 +297,7 @@ static int looks_like_header(ctx *c, const rv_record *r)
     if (names && names * 3 >= named)
         return 1;
     /* ...or the row fails most of the patterns its fields were tested with. */
-    return r->n == c->cfg.ncols && failed >= 2 && failed * 2 >= tested;
+    return r->n <= c->cfg.ncols && failed >= 2 && failed * 2 >= tested;
 }
 
 static int all_empty(const rv_record *r)
@@ -341,6 +346,8 @@ static int check_record(ctx *c, rv_result *res, rv_record *r)
     /* Trailing empty fields beyond the schema (a trailing delimiter) are harmless. */
     while (r->n > cfg->ncols && r->flen[r->n - 1] == 0)
         r->n--;
+    /* A short row is complete: the missing fields at its end are empty. */
+    rv_record_pad(r, cfg->ncols);
     if (r->n != cfg->ncols) {
         rv_buf m;
         rv_buf_init(&m);
@@ -432,7 +439,7 @@ static int fail_io(rv_result *res, int code, int err, const char *what)
 static int do_run(ctx *c, const rv_paths *p, rv_result *res)
 {
     int err = 0, r, in_place, rc, errors_only;
-    long rows_right_width = 0, first_width = -1;
+    long rows_fitting = 0, first_width = -1;
     const char *final_out;
     rv_dscore ds;
     rv_buf m;
@@ -587,8 +594,10 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
                 size_t w = c->rec.n;
                 while (w > c->cfg.ncols && c->rec.flen[w - 1] == 0)
                     w--;
-                if (w == c->cfg.ncols && !c->rec.unterminated)
-                    rows_right_width++;
+                /* Short rows fit (their missing fields are empty), but a
+                 * single field fits a wider schema only by accident. */
+                if (w <= c->cfg.ncols && (w > 1 || c->cfg.ncols == 1) && !c->rec.unterminated)
+                    rows_fitting++;
             }
             if (check_record(c, res, &c->rec)) {
                 long dup = 0;
@@ -637,9 +646,9 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
 
     /* A file where no row has the schema's width is the wrong file, or the
      * delimiter was misdetected: fail rather than log every row. */
-    if (res->rows_read > 0 && rows_right_width == 0) {
+    if (res->rows_read > 0 && rows_fitting == 0) {
         rv_buf_init(&m);
-        rv_buf_puts(&m, "no row has the ");
+        rv_buf_puts(&m, "no row fits the ");
         rv_buf_putl(&m, (long)c->cfg.ncols);
         rv_buf_puts(&m, " fields the config describes (the first has ");
         rv_buf_putl(&m, first_width);

@@ -25,9 +25,11 @@ its default value.
 | `transform` | no | A transform step, or a list of steps (below). |
 | `validateAfterTransform` | no | `true`: also test the transformed value against `regex`. Default `false`. |
 
-Each row must have as many fields as the highest sequence number (or
-`options.columns`). Fields without a column entry are passed through
-unchecked.
+Each row has as many fields as the highest sequence number (or
+`options.columns`). A row may have fewer: the missing fields at its end are
+taken to be empty, are checked as empty fields, and are written as empty
+fields in the cleaned file. A row with more fields is dropped. Fields without
+a column entry are passed through unchecked.
 
 ### What happens to a field
 
@@ -56,7 +58,7 @@ The rules below apply to whole rows. They write an error row with an empty
 
 | Problem | `error` text |
 |---|---|
-| Wrong number of fields. Extra empty fields at the end, from a trailing delimiter, are ignored. | `Row has 31 fields; expected 33` |
+| Too many fields. Extra empty fields at the end, from a trailing delimiter, are ignored. (Too few is not an error: the missing fields are empty.) | `Row has 35 fields; expected 33` |
 | A quoted field is never closed, so it runs to the end of the file. | `Unterminated quoted field (missing closing quote)` |
 | Duplicate (see below). | `Duplicate of row 12` |
 
@@ -124,12 +126,12 @@ as termination dates, set a higher `pivot`, for example 50.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `header` | `"auto"` | `true`: the first row is a header and is skipped. `false`: it is data. `"auto"`: the first row is skipped if a third or more of its fields equal the column names (ignoring case, spaces and punctuation), or if it has the full number of fields and at least half of its checked fields fail (at least 2). |
+| `header` | `"auto"` | `true`: the first row is a header and is skipped. `false`: it is data. `"auto"`: the first row is skipped if a third or more of its fields equal the column names (ignoring case, spaces and punctuation), or if it has no more than the full number of fields and at least half of its checked fields fail (at least 2). |
 | `delimiter` | `"auto"` | One ASCII character, or `"tab"`, `"comma"`, `"pipe"`, `"semicolon"` or `"space"`. Auto-detection scores `, ; tab \| : space` on the first 64 KB, as roster-normalize does, and strongly prefers the delimiter that gives the schema's field count. |
 | `encoding` | `"auto"` | `utf-8`, `utf-16le`, `utf-16be`, `windows-1252` (also `latin1`), or a CCSID: `1208`, `1200`, `1252`, `819`, `37`, `1140`, `500`, `273`. |
 | `trimFields` | `true` | Trims spaces and no-break spaces around every field before it is checked. |
 | `dedupe` | `"row"` | `"row"`, `"none"`, or a list of key sequence numbers such as `[1, 6]`. See below. |
-| `outputHeader` | `"none"` | Header row in the cleaned file: `"none"`, `"config"` (the column names), or `"input"` (the input's header row, if it had one). |
+| `outputHeader` | `"none"` | Header row in the cleaned file: `"none"`, `"config"` (the column names), or `"input"` (the input's header row, if it had one; names it lacks at the end come from the config). |
 | `lineEnding` | `"crlf"` | `"crlf"` or `"lf"`, for both output files. |
 | `columns` | highest sequence | Fields per row, if it is more than the highest sequence number. |
 
