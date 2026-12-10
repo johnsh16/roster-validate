@@ -553,7 +553,7 @@ static int do_run(ctx *c, const rv_paths *p, rv_result *res)
     {
         int first = 1, header_written = 0;
         for (;;) {
-            r = rv_csv_next(&c->csv, &c->rec, &err);
+            r = p->read_record ? p->read_record(&c->csv, &c->rec, &err) : rv_csv_next(&c->csv, &c->rec, &err);
             if (r < 0)
                 return fail_io(res, RV_E_INPUT_IO, err, "error reading the input file");
             if (r == 0)

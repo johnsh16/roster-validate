@@ -7,7 +7,7 @@
 #    compile job's CCSID unchanged.
 cd "$(dirname "$0")/.." || exit 2
 status=0
-DATA="util.c tables.c decode.c csv.c regex.c json.c transform.c config.c dedup.c validate.c"
+DATA="util.c tables.c decode.c csv.c csv_libcsv.c regex.c json.c transform.c config.c dedup.c validate.c"
 for f in $DATA; do
     if ! grep -q '^#pragma convert(819)' "src/$f"; then
         echo "src/$f: missing #pragma convert(819)"; status=1
@@ -16,7 +16,7 @@ for f in $DATA; do
         echo "src/$f: uses a text-interpreting C library function (see src/rv.h)"; status=1
     fi
 done
-for f in io.c msg.c cli.c ile_entry.c ile_clob.sqlc; do
+for f in io.c msg.c cli.c clean_cli.c ile_entry.c ile_clob.sqlc; do
     if grep -q '^#pragma convert' "src/$f"; then
         echo "src/$f: native module must not use #pragma convert"; status=1
     fi

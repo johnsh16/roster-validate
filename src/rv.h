@@ -93,6 +93,9 @@ typedef struct {
     void *ctx;
 } rv_sink;
 
+struct rv_csv_s;    /* csv.c, below */
+struct rv_record_s;
+
 typedef struct {
     const char *input_path;   /* native encoding (job CCSID on IBM i)           */
     const char *config_path;
@@ -105,6 +108,9 @@ typedef struct {
     int input_is_utf8;        /* with input_src: the bytes are UTF-8 already
                                  (a CLOB with CCSID 1208): no detection pass   */
     rv_sink *error_sink;      /* write the error CSV here (error_path unused)   */
+    /* The record reader: NULL = rv_csv_next (csv.c); roster-clean passes
+     * rv_csv_next_libcsv. Declared with the rv_csv type it takes below. */
+    int (*read_record)(struct rv_csv_s *c, struct rv_record_s *r, int *err);
 } rv_paths;
 
 /* Run the whole validation. Always fills res; returns res->code. */
@@ -231,7 +237,7 @@ int rv_decode_buffer(const char *data, size_t len, char **out, size_t *outlen);
 
 /* ---------------------------------------------------------------- CSV (csv.c) */
 
-typedef struct {
+typedef struct rv_record_s {
     rv_buf text;      /* field bytes, each field NUL-terminated */
     size_t *off;      /* field start offsets into text.p        */
     size_t *flen;     /* field lengths                          */
@@ -240,7 +246,7 @@ typedef struct {
     int unterminated; /* ended inside a quoted field at EOF     */
 } rv_record;
 
-typedef struct {
+typedef struct rv_csv_s {
     rv_dec *dec;
     unsigned char *buf;
     size_t pos, len, cap;
@@ -251,6 +257,8 @@ typedef struct {
     long line;
     unsigned char stop[256]; /* bytes that end a plain run, for stop_delim */
     int stop_delim;          /* delimiter stop[] was built for, -1 = none */
+    void *ext;               /* another reader's state (csv_libcsv.c), or NULL */
+    void (*ext_free)(void *); /* frees ext; called by rv_csv_free            */
 } rv_csv;
 
 typedef struct {
@@ -275,6 +283,10 @@ rv_dscore rv_score_delimiter(const unsigned char *text, size_t n, unsigned char 
 /* 1 = record read, 0 = end of input, -1 = read error (*err). */
 int  rv_csv_next(rv_csv *c, rv_record *r, int *err);
 void rv_csv_free(rv_csv *c);
+
+/* The same contract as rv_csv_next, with the records parsed by libcsv
+ * (third_party/libcsv) instead (csv_libcsv.c). Used by roster-clean. */
+int  rv_csv_next_libcsv(rv_csv *c, rv_record *r, int *err);
 
 /* ---------------------------------------------------------------- regex (regex.c) */
 
