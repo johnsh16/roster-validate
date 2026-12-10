@@ -221,6 +221,8 @@ int rv_csv_init(rv_csv *c, rv_dec *dec, int *err)
     c->trim = 1;
     c->line = 1;
     c->stop_delim = -1;
+    c->ext = NULL;
+    c->ext_free = NULL;
     while (c->len < SAMPLE) {
         r = rv_dec_read(dec, c->buf + c->len, c->cap - c->len, err);
         if (r < 0) {
@@ -257,6 +259,9 @@ void rv_csv_free(rv_csv *c)
 {
     free(c->buf);
     c->buf = NULL;
+    if (c->ext && c->ext_free)
+        c->ext_free(c->ext);
+    c->ext = NULL;
 }
 
 /* ------------------------------------------------------------ reading */

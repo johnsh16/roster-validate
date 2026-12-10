@@ -135,10 +135,19 @@ date. See [Removing duplicates](docs/CONFIG.md#removing-duplicates) for
 dropping rows by key instead, and for which kind of duplicate is best handled
 in SQL.
 
+## Cleaning only: roster-clean
+
+`roster-clean -c CONFIG [-o OUTPUT.csv] INPUT.csv` writes only the cleaned
+file, with no error CSV. It parses the rows with the vendored
+[libcsv](third_party/libcsv) instead of `src/csv.c`, and then cleans them
+with the same code as roster-validate, so the cleaned file is the same,
+except on malformed quoting such as `"Smith"Jr`, which libcsv reads
+differently. See [docs/CLEAN.md](docs/CLEAN.md).
+
 ## Local development
 
 ```
-make test        # build, unit tests, end-to-end tests, regex vs JavaScript, portability check
+make test        # build, unit tests, end-to-end tests (both programs), regex vs JavaScript, portability check
 make test-asan   # the same under AddressSanitizer and UBSan
 python3 tests/fuzz.py build/asan/roster-validate 2000
 make bench       # throughput on generated rosters (tools/bench.py --errors-only for -o *NONE)
